@@ -7,22 +7,28 @@ namespace LogiSwitch.Core.Switching;
 /// <summary>
 /// Keeps an <see cref="EasySwitchFollower"/> running while devices come and go.
 ///
-/// With a USB receiver the receiver stays plugged in, and the follower itself notices the
-/// keyboard reconnecting. Over Bluetooth the keyboard's HID device disappears from Windows when
-/// it switches to another host, and a new one appears when it comes back. The supervisor watches
-/// for that (device change events, plus a check every few seconds) and opens the devices again,
-/// which diverts the Easy-Switch keys again.
+/// With a USB receiver the receiver stays plugged in, and the follower itself notices the keyboard
+/// reconnecting. Over Bluetooth the keyboard drops off Windows when it switches to another host and
+/// comes back later. The supervisor notices that (device change events, the keyboard's endpoint
+/// closing, and a light check every few seconds) and opens the devices again, which diverts the
+/// Easy-Switch keys again.
+///
+/// Only the keyboard matters for staying active. A Bluetooth mouse that is away (connected to another
+/// computer) is not a reason to reopen anything: it is looked up again when a key is pressed.
 /// </summary>
 public sealed class FollowSupervisor : IAsyncDisposable
 {
     static readonly TimeSpan CheckInterval = TimeSpan.FromSeconds(5);
+    const int ProbeEmptyEveryNthCheck = 2; // Bluetooth endpoints that were away: every 10 s
 
     readonly bool _dryRun;
     readonly SemaphoreSlim _gate = new(1, 1);
     DeviceSession? _session;
     EasySwitchFollower? _follower;
+    HidppEndpoint? _keyboardEndpoint;
     CancellationTokenSource? _debounce;
     Timer? _timer;
+    int _checks;
     bool _stopped = true;
     string? _lastWaitMessage;
 
@@ -34,8 +40,8 @@ public sealed class FollowSupervisor : IAsyncDisposable
 
     public FollowSupervisor(bool dryRun = false) => _dryRun = dryRun;
 
-    /// <summary>True while a keyboard is connected to this computer and its keys are diverted.</summary>
-    public bool IsActive => _follower != null;
+    /// <summary>True while the keyboard is connected to this computer and its keys are diverted.</summary>
+    public bool IsActive => _follower != null && _keyboardEndpoint is { IsAlive: true };
 
     /// <summary>True between <see cref="StartAsync"/> and <see cref="StopAsync"/>.</summary>
     public bool IsRunning => !_stopped;
@@ -45,7 +51,7 @@ public sealed class FollowSupervisor : IAsyncDisposable
         IsRunning,
         IsActive,
         _follower?.ThisChannel,
-        _session?.Keyboard?.Name,
+        IsActive ? _session?.Keyboard?.Name : null,
         _follower?.Mouse?.Name ?? _session?.Mouse?.Name);
 
     public async Task StartAsync()
@@ -53,8 +59,8 @@ public sealed class FollowSupervisor : IAsyncDisposable
         _stopped = false;
         _lastWaitMessage = null;
         DeviceList.Local.Changed += OnDevicesChanged;
-        await RefreshAsync(force: true);
-        _timer = new Timer(_ => _ = RefreshAsync(force: false), null, CheckInterval, CheckInterval);
+        await RefreshAsync(force: true, probeEmpty: true);
+        _timer = new Timer(_ => OnTimer(), null, CheckInterval, CheckInterval);
     }
 
     public async Task StopAsync()
@@ -71,31 +77,53 @@ public sealed class FollowSupervisor : IAsyncDisposable
 
     public async ValueTask DisposeAsync() => await StopAsync();
 
-    void OnDevicesChanged(object? sender, DeviceListChangedEventArgs e)
+    void OnTimer() => _ = RefreshAsync(force: false, probeEmpty: ++_checks % ProbeEmptyEveryNthCheck == 0);
+
+    void OnDevicesChanged(object? sender, DeviceListChangedEventArgs e) => ScheduleRefresh(1000);
+
+    void OnEndpointClosed(HidppEndpoint endpoint)
+    {
+        // Only the keyboard going away matters: its keys may still be diverted, so presses would go
+        // unheard until we reopen. A mouse going away is handled on the next key press.
+        if (endpoint == _keyboardEndpoint) ScheduleRefresh(300);
+    }
+
+    void ScheduleRefresh(int delayMs)
     {
         // Windows raises several change events per (dis)connect; react once things settle.
         _debounce?.Cancel();
         var cts = _debounce = new CancellationTokenSource();
-        _ = Task.Delay(1500, cts.Token).ContinueWith(async t =>
+        _ = Task.Delay(delayMs, cts.Token).ContinueWith(async t =>
         {
-            if (!t.IsCanceled) await RefreshAsync(force: false);
+            if (!t.IsCanceled) await RefreshAsync(force: false, probeEmpty: true);
         }, TaskScheduler.Default);
     }
 
-    async Task RefreshAsync(bool force)
+    async Task RefreshAsync(bool force, bool probeEmpty)
     {
         if (_stopped) return;
         if (!await _gate.WaitAsync(0)) return; // a refresh is already running
         DeviceSession? session = null;
         EasySwitchFollower? follower = null;
+        var changed = false;
         try
         {
-            if (_stopped || (!force && IsHealthy())) return;
+            if (_stopped) return;
+            var newPaths = _session == null ? [] : NewPaths(_session);
 
-            if (!force && _session != null && _follower == null && NothingChanged(_session))
+            if (!force && IsActive)
             {
-                // Waiting for the keyboard behind a receiver: no need to reopen, just ping the empty slots.
-                await _session.RescanAsync();
+                // All good. New devices (e.g. a Bluetooth mouse arriving) are added without touching the keyboard.
+                if (newPaths.Count > 0) { await _session!.AddPathsAsync(newPaths); changed = true; }
+                return;
+            }
+
+            changed = true;
+            if (!force && _session != null && _follower == null)
+            {
+                // Waiting for the keyboard: look again without reopening what is already open.
+                if (newPaths.Count > 0) await _session.AddPathsAsync(newPaths);
+                await _session.RescanAsync(includeEmptyPaths: probeEmpty);
                 session = _session;
                 _session = null;
             }
@@ -126,12 +154,14 @@ public sealed class FollowSupervisor : IAsyncDisposable
 
             _session = session;
             _follower = follower;
+            _keyboardEndpoint = keyboard.Endpoint;
+            _keyboardEndpoint.Closed += OnEndpointClosed;
             session = null;
             follower = null;
             _lastWaitMessage = null;
 
-            var via = _session.Keyboard!.Endpoint.IsReceiver ? "receiver" : "Bluetooth";
-            Log?.Invoke($"ready: {keyboard.Name} ({via}) + {mouse?.Name ?? "no mouse yet"}, this computer is channel {_follower.ThisChannel}");
+            var via = keyboard.Endpoint.IsReceiver ? "receiver" : "Bluetooth";
+            Log?.Invoke($"ready: {keyboard.Name} ({via}) + {mouse?.Name ?? "mouse not here yet"}, this computer is channel {_follower.ThisChannel}");
         }
         catch (Exception ex)
         {
@@ -140,12 +170,12 @@ public sealed class FollowSupervisor : IAsyncDisposable
         }
         finally
         {
-            // Anything opened but not handed over (keyboard missing, or a failure) is closed again.
+            // Anything opened but not handed over (a failure) is closed again, keys given back.
             if (follower != null) { try { await follower.StopAsync(); } catch { /* best effort */ } }
             session?.Dispose();
             _gate.Release();
         }
-        StatusChanged?.Invoke();
+        if (changed) StatusChanged?.Invoke();
     }
 
     /// <summary>Log a waiting message once, not on every periodic check.</summary>
@@ -156,26 +186,20 @@ public sealed class FollowSupervisor : IAsyncDisposable
         Log?.Invoke(message);
     }
 
-    /// <summary>Everything we hold is still open, and no new Logitech device has appeared.</summary>
-    bool IsHealthy()
+    /// <summary>Logitech HID++ endpoints present now that the session has never looked at.</summary>
+    static List<string> NewPaths(DeviceSession session)
     {
-        if (_session == null || _follower == null) return false;
-        if (_session.Endpoints.Any(e => !e.IsAlive)) return false;
-
-        // No mouse yet: if a new HID++ device showed up (e.g. a Bluetooth mouse connecting), open again.
-        return _session.Mouse != null || NothingChanged(_session);
-    }
-
-    /// <summary>All endpoints of the session still work, and no new Logitech HID++ device has appeared.</summary>
-    static bool NothingChanged(DeviceSession session)
-    {
-        if (session.Endpoints.Any(e => !e.IsAlive)) return false;
-        var known = session.Endpoints.Select(e => e.DevicePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return HidppEndpoint.PresentPaths().IsSubsetOf(known);
+        var known = session.KnownPaths();
+        return HidppEndpoint.PresentPaths().Where(p => !known.Contains(p)).ToList();
     }
 
     async Task CloseAsync()
     {
+        if (_keyboardEndpoint != null)
+        {
+            _keyboardEndpoint.Closed -= OnEndpointClosed;
+            _keyboardEndpoint = null;
+        }
         if (_follower != null)
         {
             try { await _follower.StopAsync(); } catch { /* device may already be gone */ }

@@ -20,23 +20,30 @@ public sealed class HidppDevice
     public bool IsMouse => Kind is DeviceKind.Mouse or DeviceKind.Trackpad or DeviceKind.Trackball;
     public string TypeName => Kind.ToString().ToLowerInvariant();
 
-    /// <summary>HID++ 2.0 call with a couple of retries on timeout (Options+ or a sleeping device can drop one).</summary>
+    /// <summary>HID++ 2.0 call with a couple of retries on timeout (a sleeping device can drop one).</summary>
     public async Task<byte[]> Call(byte feat, byte fn, params byte[] args)
+    {
+        var (payload, error) = await TryCall(feat, fn, args);
+        return error == null ? payload! : throw error;
+    }
+
+    /// <summary>Like <see cref="Call"/>, but returns the failure instead of throwing it.</summary>
+    public async Task<(byte[]? Payload, HidppException? Error)> TryCall(byte feat, byte fn, params byte[] args)
     {
         for (int attempt = 0; ; attempt++)
         {
-            try { return await Endpoint.RequestAsync(Index, feat, fn, args); }
-            catch (HidppException ex) when (ex.Code == -1 && attempt < 2) { }
+            var result = await Endpoint.TryRequestAsync(Index, feat, fn, args);
+            if (result.Error is not { Code: -1 } || attempt >= 2) return result;
         }
     }
 
     /// <summary>Ping with root.getProtocolVersion. Returns false if nothing answers at this index.</summary>
-    public async Task<bool> PingAsync()
+    public async Task<bool> PingAsync(int attempts = 3, int timeoutMs = 1500)
     {
         // A sleeping device may need a moment to wake; retry timeouts, but give up on an explicit error.
-        for (int attempt = 0; attempt < 3; attempt++)
+        for (int attempt = 0; attempt < attempts; attempt++)
         {
-            var (r, error) = await Endpoint.TryRequestAsync(Index, 0x00, 1, [0, 0, 0x5A], timeoutMs: 1500);
+            var (r, error) = await Endpoint.TryRequestAsync(Index, 0x00, 1, [0, 0, 0x5A], timeoutMs: timeoutMs);
             if (error == null)
             {
                 Protocol = r![0] + r[1] / 10.0;
@@ -139,9 +146,18 @@ public sealed class HidppDevice
     /// <summary>Divert (true) or restore (false) a control. Non-persistent: a power cycle restores it too.</summary>
     public async Task SetDivertAsync(ushort cid, bool divert)
     {
-        var f = Find(Feature.ReprogControlsV4) ?? throw new HidppException("device has no REPROG_CONTROLS_V4", 0);
+        var error = await TrySetDivertAsync(cid, divert);
+        if (error != null) throw error;
+    }
+
+    /// <summary>Like <see cref="SetDivertAsync"/>, but returns the failure (null on success).</summary>
+    public async Task<HidppException?> TrySetDivertAsync(ushort cid, bool divert)
+    {
+        var f = Find(Feature.ReprogControlsV4);
+        if (f == null) return new HidppException("device has no REPROG_CONTROLS_V4", 0);
         // flags: bit0 divert, bit1 divert-valid
-        await Call(f, 3, (byte)(cid >> 8), (byte)cid, (byte)(divert ? 0x03 : 0x02), 0, 0);
+        var (_, error) = await TryCall(f.Value, 3, (byte)(cid >> 8), (byte)cid, (byte)(divert ? 0x03 : 0x02), 0, 0);
+        return error;
     }
 
     public async Task<bool> IsDivertedAsync(ushort cid)

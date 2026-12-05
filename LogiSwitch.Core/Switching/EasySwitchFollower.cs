@@ -60,12 +60,16 @@ public sealed class EasySwitchFollower : IAsyncDisposable
     public async ValueTask DisposeAsync() => await StopAsync();
 
     /// <summary>Divert or restore all three Easy-Switch keys, in parallel (one round trip instead of three).</summary>
-    Task DivertAsync(bool on) =>
-        Task.WhenAll(ControlId.HostSwitchKeys.Select(async cid =>
+    Task DivertAsync(bool on)
+    {
+        if (!_keyboard.Endpoint.IsAlive) return Task.CompletedTask; // keyboard gone: nothing to tell it
+        return Task.WhenAll(ControlId.HostSwitchKeys.Select(async cid =>
         {
-            try { await _keyboard.SetDivertAsync(cid, on); }
-            catch (HidppException ex) { Log?.Invoke($"divert 0x{cid:X4} {(on ? "on" : "off")}: {ex.Message}"); }
+            var error = await _keyboard.TrySetDivertAsync(cid, on);
+            if (error != null && _keyboard.Endpoint.IsAlive)
+                Log?.Invoke($"divert 0x{cid:X4} {(on ? "on" : "off")}: {error.Message}");
         }));
+    }
 
     async void OnNotification(HidppEndpoint endpoint, byte[] report)
     {
@@ -98,34 +102,53 @@ public sealed class EasySwitchFollower : IAsyncDisposable
         try
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            // Send the mouse off and give the keys back (so they work normally on the other computer,
-            // even without this app) at the same time; the keyboard leaves last.
-            await Task.WhenAll(SwitchMouseAsync(ch), DivertAsync(false));
+            var mouse = await GetMouseAsync();
+
+            // Give the keys back (so they work normally on the other computer, even without this app)
+            // and send the mouse off at the same time. Nothing here waits for the mouse to answer:
+            // the keyboard must never be held up by a sleeping or missing mouse.
+            var restoreKeys = DivertAsync(false);
+            if (mouse != null)
+            {
+                try { await mouse.SetHostAsync(ch); }
+                catch (HidppException ex) { Log?.Invoke($"mouse switch failed: {ex.Message}"); }
+            }
+            await restoreKeys;
             await _keyboard.SetHostAsync(ch);
-            Log?.Invoke($"keyboard -> channel {ch} ({clock.ElapsedMilliseconds} ms on this side)");
+
+            Log?.Invoke($"{(mouse != null ? "mouse and keyboard" : "keyboard")} -> channel {ch} ({clock.ElapsedMilliseconds} ms on this side)");
             ChannelSwitched?.Invoke(ch);
+            if (mouse != null) _ = MakeSureMouseLeftAsync(mouse, ch);
         }
         catch (Exception ex) { Log?.Invoke($"switch failed: {ex.Message}"); }
         finally { _busy.Release(); }
     }
 
-    async Task SwitchMouseAsync(int ch)
+    /// <summary>The known mouse, or one found by a quick search (capped, so the switch is not delayed).</summary>
+    async Task<HidppDevice?> GetMouseAsync()
     {
-        if (_mouse == null && _findMouse != null)
-        {
-            Log?.Invoke("no mouse known yet, looking for it");
-            _mouse = await _findMouse();
-        }
+        if (_mouse != null && !_mouse.Endpoint.IsAlive) _mouse = null; // Bluetooth mouse went away
+        if (_mouse != null || _findMouse == null) return _mouse;
+        var search = _findMouse();
+        if (await Task.WhenAny(search, Task.Delay(1500)) == search) _mouse = await search;
         if (_mouse == null)
-        {
             Log?.Invoke("mouse not found on this computer (asleep or not connected); only the keyboard switches");
-            return;
-        }
+        return _mouse;
+    }
 
-        // The switch command gets no answer, so ping first: it wakes the mouse and tells us it is reachable.
-        if (!await _mouse.PingAsync())
-            Log?.Invoke($"{_mouse.Name} did not answer (asleep?); sending the switch anyway");
-        await _mouse.SetHostAsync(ch);
-        Log?.Invoke($"mouse -> channel {ch}");
+    /// <summary>
+    /// The switch command gets no answer. If the mouse still answers here shortly after, it missed the
+    /// command (e.g. it was asleep and the ping woke it), so send it again.
+    /// </summary>
+    async Task MakeSureMouseLeftAsync(HidppDevice mouse, int ch)
+    {
+        try
+        {
+            await Task.Delay(400);
+            if (!await mouse.PingAsync(attempts: 1, timeoutMs: 300)) return; // gone: it switched
+            Log?.Invoke($"{mouse.Name} is still here, sending it to channel {ch} again");
+            await mouse.SetHostAsync(ch);
+        }
+        catch (Exception ex) { Log?.Invoke($"mouse re-send failed: {ex.Message}"); }
     }
 }

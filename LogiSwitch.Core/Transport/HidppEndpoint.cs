@@ -74,10 +74,9 @@ public sealed class HidppEndpoint : IDisposable
             HidDevice? shortDev = null, longDev = null;
             foreach (var d in group)
             {
-                int outLen;
-                try { outLen = d.GetMaxOutputReportLength(); } catch { continue; }
-                if (outLen == ShortLen && IsVendorHidpp(d)) shortDev = d;
-                else if (outLen == LongLen && IsVendorHidpp(d)) longDev = d;
+                var kind = Classify(d);
+                if (kind == ShortLen) shortDev = d;
+                else if (kind == LongLen) longDev = d;
             }
             if (longDev != null) yield return (shortDev, longDev);
         }
@@ -89,22 +88,38 @@ public sealed class HidppEndpoint : IDisposable
         var result = new List<HidppEndpoint>();
         foreach (var (shortDev, longDev) in FindCollections())
         {
-
-            string name;
-            try { name = longDev.GetProductName(); } catch { name = "Logitech device"; }
-            try
-            {
-                var ls = longDev.Open();
-                HidStream? ss = null;
-                if (shortDev != null) { try { ss = shortDev.Open(); } catch { /* optional */ } }
-                result.Add(new HidppEndpoint($"{name} [{longDev.ProductID:X4}]", longDev.ProductID, longDev.DevicePath, ss, ls));
-            }
-            catch (Exception ex)
-            {
-                log.WriteLine($"  ! could not open {name} ({longDev.ProductID:X4}): {ex.Message}");
-            }
+            var ep = Open(shortDev, longDev, log);
+            if (ep != null) result.Add(ep);
         }
         return result;
+    }
+
+    /// <summary>Open the endpoint whose long-report collection has this device path, if it is present.</summary>
+    public static HidppEndpoint? TryOpen(string devicePath)
+    {
+        foreach (var (shortDev, longDev) in FindCollections())
+            if (string.Equals(longDev.DevicePath, devicePath, StringComparison.OrdinalIgnoreCase))
+                return Open(shortDev, longDev, TextWriter.Null);
+        return null;
+    }
+
+    static HidppEndpoint? Open(HidDevice? shortDev, HidDevice longDev, TextWriter log)
+    {
+        string name;
+        try { name = longDev.GetProductName(); } catch { name = ""; }
+        if (string.IsNullOrWhiteSpace(name)) name = "Logitech device";
+        try
+        {
+            var ls = longDev.Open();
+            HidStream? ss = null;
+            if (shortDev != null) { try { ss = shortDev.Open(); } catch { /* optional */ } }
+            return new HidppEndpoint($"{name} [{longDev.ProductID:X4}]".Trim(), longDev.ProductID, longDev.DevicePath, ss, ls);
+        }
+        catch (Exception ex)
+        {
+            log.WriteLine($"  ! could not open {name} ({longDev.ProductID:X4}): {ex.Message}");
+            return null;
+        }
     }
 
     /// <summary>Key that is equal for all HID collections of one physical interface.</summary>
@@ -117,6 +132,18 @@ public sealed class HidppEndpoint : IDisposable
         p = System.Text.RegularExpressions.Regex.Replace(p, "&[0-9a-f]{4}#", "#");
         return p;
     }
+
+    // Device path -> ShortLen, LongLen, or 0 for "not HID++". Probing a collection that Windows owns
+    // (keyboard, mouse) can throw, so each path is probed once, not on every periodic check.
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> Classified =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    static int Classify(HidDevice d) => Classified.GetOrAdd(d.DevicePath, _ =>
+    {
+        int outLen;
+        try { outLen = d.GetMaxOutputReportLength(); } catch { return 0; }
+        return (outLen == ShortLen || outLen == LongLen) && IsVendorHidpp(d) ? outLen : 0;
+    });
 
     static bool IsVendorHidpp(HidDevice d)
     {
