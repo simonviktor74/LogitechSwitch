@@ -8,7 +8,7 @@ tries to solve this with a network connection between computers and cursor-at-th
 LogiSwitch takes a simpler route: it listens to the keyboard's Easy-Switch keys and sends the mouse
 to the same channel. No network, no server, no Logitech account.
 
-> **Status: early.** Windows only. Tray app and command line tool. Works between a desktop (USB receiver)
+> **Status: early (v0.1.0).** Windows only. Tray app and command line tool. Works between a desktop (USB receiver)
 > and laptops (Bluetooth). See the [Roadmap](#roadmap).
 
 ## Supported devices
@@ -19,9 +19,8 @@ Run `list` to check your own devices.
 
 | Device | Connection | Status |
 |---|---|---|
-| MX Keys (1st gen) | Unifying receiver | Detected, Easy-Switch keys divertable |
-| MX Master 2S | Unifying receiver | Detected, `CHANGE_HOST` supported |
-| MX Keys, MX Master 2S | Bluetooth (Windows laptop) | Mouse follows the keyboard |
+| MX Keys (1st gen) + MX Master 2S | Unifying receiver (each on its own) | Mouse follows the keyboard |
+| MX Keys (1st gen) + MX Master 2S | Bluetooth (Windows laptop) | Mouse follows the keyboard |
 | Bolt receivers | | Expected to work, not tested yet |
 
 Tested on Windows 11 with .NET 10. Reports for other devices are very welcome.
@@ -54,11 +53,25 @@ computer you leave is the one that sends the mouse along, so each one needs the 
 No. LogiSwitch talks to the devices directly and does not use Logi Options+, Logitech Flow or a
 Logitech account. You can uninstall Options+ if you only used it for Flow.
 
-Both can also run side by side: all of LogiSwitch's testing so far was done with the Options+ agent
-running. If you keep Options+, **turn Flow off** in it, so the two don't both try to move the mouse.
+LogiSwitch has been tested both with Options+ uninstalled and with it running. If you keep Options+,
+**turn Flow off** in it, so the two don't both try to move the mouse.
 If the Easy-Switch keys behave oddly while both are running, please open an issue.
 
-## Getting started
+## Download
+
+Get the latest zip from [Releases](https://github.com/simonviktor74/LogitechSwitch/releases). It has:
+
+- `LogiSwitch.exe`, the tray app. This is the one you want.
+- `logiswitch.exe`, the command line tool (for `list`, `restore` and troubleshooting).
+
+Both are single files for 64-bit Windows 10/11 and need nothing else installed. Unzip them anywhere,
+for example `%LOCALAPPDATA%\Programs\LogiSwitch`, start `LogiSwitch.exe`, and tick **Start with
+Windows** in its menu. Do the same on every computer.
+
+The exes are not code-signed, so Windows SmartScreen may say "Windows protected your PC" the first
+time. Click **More info**, then **Run anyway**. If you'd rather not, build it yourself (below).
+
+## Building from source
 
 Requirements: Windows 10/11 and the [.NET 10 SDK](https://dotnet.microsoft.com/download).
 
@@ -83,23 +96,17 @@ The tray icon shows this computer's channel number: **blue** while it is followi
 - **Start with Windows** (per-user, no admin rights)
 - **Exit**, which gives the keys back first
 
-To get a single exe for the other computers:
+To get a single exe for the other computers (this is how the release is built):
 
 ```powershell
-dotnet publish LogiSwitch.Tray -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o publish
+dotnet publish LogiSwitch.Tray -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o publish
 ```
 
-Copy `publish\LogiSwitch.exe` to each computer. It does not need .NET installed (about 110 MB).
+Copy `publish\LogiSwitch.exe` to each computer. It does not need .NET installed (about 50 MB).
 For a small exe (under 1 MB) on computers that have the
 [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0), use `--no-self-contained` instead.
 
 ### Command line
-
-```powershell
-dotnet run --project LogiSwitch.Cli -- list
-```
-
-### Commands
 
 ```powershell
 dotnet run --project LogiSwitch.Cli -- list                # devices, features, channels, divertable keys
@@ -111,6 +118,8 @@ dotnet run --project LogiSwitch.Cli -- divert-test         # divert, then restor
 dotnet run --project LogiSwitch.Cli -- restore             # give the Easy-Switch keys back to the keyboard
 ```
 
+With the release zip, use `logiswitch list`, `logiswitch restore` and so on instead of `dotnet run ...`.
+
 Set the environment variable `LOGISWITCH_DEBUG=1` to print every HID++ report sent and received.
 
 In Visual Studio, pick a launch profile (`list`, `follow (dry run)`, `follow`, `watch`, `restore`)
@@ -119,8 +128,8 @@ from the Start button.
 ### Safety notes
 
 - While the tray app or `follow` runs, the Easy-Switch keys are diverted. If the app is killed
-  (Task Manager, crash) instead of exited, the keys **stay diverted** and do nothing. Run `restore`, or switch the keyboard
-  off and on, to get them back.
+  (Task Manager, crash) instead of exited, the keys **stay diverted** and do nothing. Start the app
+  again, run `logiswitch restore`, or switch the keyboard off and on to get them back.
 - Diversion is not persistent: a power cycle of the keyboard always restores the normal behaviour.
 - `switch` really moves the device away from this computer. Make sure you can reach it on the other one.
 
@@ -184,7 +193,8 @@ dotnet test
 - [x] Windows tray app with autostart
 - [x] Laptop (Bluetooth) and PC (receiver) tested together
 - [ ] Confirm with all three computers
-- [ ] Installer / signed release on GitHub
+- [x] Release with ready-to-run exes on GitHub
+- [ ] Installer, code signing
 - [ ] Both directions: switching the mouse moves the keyboard too
 - [x] Bluetooth: Easy-Switch keys detected on a laptop (dry run)
 - [x] Bluetooth: open the devices again when the keyboard comes back
