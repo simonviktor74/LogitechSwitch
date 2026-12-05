@@ -7,12 +7,14 @@ namespace LogiSwitch.Core.Devices;
 public sealed class DeviceSession : IDisposable
 {
     public IReadOnlyList<HidppEndpoint> Endpoints { get; }
-    public IReadOnlyList<HidppDevice> Devices { get; }
+    public IReadOnlyList<HidppDevice> Devices => _devices;
+
+    readonly List<HidppDevice> _devices;
 
     DeviceSession(List<HidppEndpoint> endpoints, List<HidppDevice> devices)
     {
         Endpoints = endpoints;
-        Devices = devices;
+        _devices = devices;
     }
 
     public HidppDevice? Keyboard => Devices.FirstOrDefault(d => d.IsKeyboard);
@@ -27,6 +29,30 @@ public sealed class DeviceSession : IDisposable
         _ => Devices.FirstOrDefault(d => d.Name.Contains(what, StringComparison.OrdinalIgnoreCase)),
     };
 
+    /// <summary>
+    /// Look again for devices that did not answer when the session was opened, e.g. a mouse that was
+    /// asleep. Returns the mouse if one is found.
+    /// </summary>
+    public async Task<HidppDevice?> FindMouseAgainAsync()
+    {
+        if (Mouse != null) return Mouse;
+        foreach (var ep in Endpoints.Where(e => e.IsAlive))
+        {
+            foreach (var idx in SlotsOf(ep))
+            {
+                if (_devices.Any(d => d.Endpoint == ep && d.Index == idx)) continue;
+                var d = new HidppDevice(ep, idx);
+                if (!await d.PingAsync()) continue;
+                try { await d.LoadAsync(); } catch (HidppException) { continue; }
+                _devices.Add(d);
+            }
+        }
+        return Mouse;
+    }
+
+    static IEnumerable<byte> SlotsOf(HidppEndpoint ep) =>
+        ep.IsReceiver ? Enumerable.Range(1, 6).Select(i => (byte)i) : [(byte)0xFF];
+
     /// <summary>Open every HID++ endpoint, ping each device slot and load the devices that answer.</summary>
     public static async Task<DeviceSession> OpenAsync(TextWriter? log = null)
     {
@@ -35,8 +61,7 @@ public sealed class DeviceSession : IDisposable
         var devices = new List<HidppDevice>();
         foreach (var ep in endpoints)
         {
-            var indices = ep.IsReceiver ? Enumerable.Range(1, 6).Select(i => (byte)i) : [(byte)0xFF];
-            foreach (var idx in indices)
+            foreach (var idx in SlotsOf(ep))
             {
                 var d = new HidppDevice(ep, idx);
                 if (!await d.PingAsync()) continue;

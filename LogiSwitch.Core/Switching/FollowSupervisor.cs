@@ -75,7 +75,7 @@ public sealed class FollowSupervisor : IAsyncDisposable
             }
 
             var mouse = session.Mouse;
-            var follower = new EasySwitchFollower(keyboard, mouse, _dryRun);
+            var follower = new EasySwitchFollower(keyboard, mouse, _dryRun, session.FindMouseAgainAsync);
             follower.Log += m => Log?.Invoke(m);
             await follower.StartAsync();
 
@@ -95,9 +95,9 @@ public sealed class FollowSupervisor : IAsyncDisposable
     {
         if (_session == null || _follower == null) return false;
         if (_session.Endpoints.Any(e => !e.IsAlive)) return false;
-        // A Bluetooth mouse may have come back while the keyboard stayed: pick it up.
-        if (_session.Mouse == null) return false;
-        return true;
+        // No mouse yet: a device change may be a Bluetooth mouse arriving, so open everything again.
+        // (A mouse asleep behind a receiver is also looked up again on the next key press.)
+        return _session.Mouse != null;
     }
 
     async Task CloseAsync()

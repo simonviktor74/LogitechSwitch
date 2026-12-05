@@ -15,7 +15,8 @@ namespace LogiSwitch.Core.Switching;
 public sealed class EasySwitchFollower : IAsyncDisposable
 {
     readonly HidppDevice _keyboard;
-    readonly HidppDevice? _mouse;
+    HidppDevice? _mouse;
+    readonly Func<Task<HidppDevice?>>? _findMouse;
     readonly bool _dryRun;
     readonly SemaphoreSlim _busy = new(1, 1);
 
@@ -25,11 +26,14 @@ public sealed class EasySwitchFollower : IAsyncDisposable
     /// <summary>The channel (1-3) of this PC, known after <see cref="StartAsync"/>.</summary>
     public int ThisChannel { get; private set; }
 
-    public EasySwitchFollower(HidppDevice keyboard, HidppDevice? mouse, bool dryRun = false)
+    /// <param name="findMouse">Called on a key press when no mouse is known yet (e.g. it was asleep at start).</param>
+    public EasySwitchFollower(HidppDevice keyboard, HidppDevice? mouse, bool dryRun = false,
+        Func<Task<HidppDevice?>>? findMouse = null)
     {
         _keyboard = keyboard;
         _mouse = mouse;
         _dryRun = dryRun;
+        _findMouse = findMouse;
     }
 
     public async Task StartAsync()
@@ -89,16 +93,32 @@ public sealed class EasySwitchFollower : IAsyncDisposable
         try
         {
             await DivertAsync(false); // so the keys work normally on the other computer, even without this app
-            if (_mouse != null)
-            {
-                await _mouse.SetHostAsync(ch);
-                Log?.Invoke($"mouse -> channel {ch}");
-            }
+            await SwitchMouseAsync(ch);
             await Task.Delay(50);
             await _keyboard.SetHostAsync(ch);
             Log?.Invoke($"keyboard -> channel {ch}");
         }
         catch (Exception ex) { Log?.Invoke($"switch failed: {ex.Message}"); }
         finally { _busy.Release(); }
+    }
+
+    async Task SwitchMouseAsync(int ch)
+    {
+        if (_mouse == null && _findMouse != null)
+        {
+            Log?.Invoke("no mouse known yet, looking for it");
+            _mouse = await _findMouse();
+        }
+        if (_mouse == null)
+        {
+            Log?.Invoke("mouse not found on this computer (asleep or not connected); only the keyboard switches");
+            return;
+        }
+
+        // The switch command gets no answer, so ping first: it wakes the mouse and tells us it is reachable.
+        if (!await _mouse.PingAsync())
+            Log?.Invoke($"{_mouse.Name} did not answer (asleep?); sending the switch anyway");
+        await _mouse.SetHostAsync(ch);
+        Log?.Invoke($"mouse -> channel {ch}");
     }
 }
