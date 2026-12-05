@@ -35,6 +35,8 @@ public sealed class FollowSupervisor : IAsyncDisposable
     bool _stopped = true;
     string? _lastWaitMessage;
     DateTime _lastFullOpen = DateTime.MinValue;
+    int _checks;
+    const int ProbeAwayMouseEveryNthCheck = 5; // 10 s; the keyboard is probed on every check
 
     /// <summary>Progress messages, for display or logging.</summary>
     public event Action<string>? Log;
@@ -83,7 +85,8 @@ public sealed class FollowSupervisor : IAsyncDisposable
 
     void OnTimer() => _ = RefreshAsync(
         force: !IsActive && DateTime.UtcNow - _lastFullOpen > FullReopenWhileWaiting,
-        probeEmpty: true);
+        probeEmpty: true,
+        probeAwayMice: ++_checks % ProbeAwayMouseEveryNthCheck == 0);
 
     void OnDevicesChanged(object? sender, DeviceListChangedEventArgs e) => ScheduleRefresh(1000);
 
@@ -107,7 +110,7 @@ public sealed class FollowSupervisor : IAsyncDisposable
         }, TaskScheduler.Default);
     }
 
-    async Task RefreshAsync(bool force, bool probeEmpty)
+    async Task RefreshAsync(bool force, bool probeEmpty, bool probeAwayMice = true)
     {
         if (_stopped) return;
         if (!await _gate.WaitAsync(0)) return; // a refresh is already running
@@ -133,7 +136,7 @@ public sealed class FollowSupervisor : IAsyncDisposable
             {
                 // Waiting for the keyboard: look again without reopening what is already open.
                 if (newPaths.Count > 0) await _session.AddPathsAsync(newPaths);
-                await _session.RescanAsync(includeEmptyPaths: probeEmpty);
+                await _session.RescanAsync(includeEmptyPaths: probeEmpty, includeAwayMice: probeAwayMice);
                 session = _session;
                 _session = null;
             }
@@ -156,6 +159,7 @@ public sealed class FollowSupervisor : IAsyncDisposable
                 _session = session;
                 session = null;
                 Wait("keyboard is not on this computer; waiting for it");
+                LogPresentIfChanged();
                 return;
             }
 
@@ -189,6 +193,25 @@ public sealed class FollowSupervisor : IAsyncDisposable
             _gate.Release();
         }
         if (changed) StatusChanged?.Invoke();
+    }
+
+    string? _lastPresent;
+
+    /// <summary>
+    /// While waiting, log which Logitech HID++ interfaces Windows shows (by product id) whenever that
+    /// changes. Tells from a log whether a keyboard that is back was not visible, or was missed by us.
+    /// </summary>
+    void LogPresentIfChanged()
+    {
+        var pids = HidppEndpoint.PresentPaths()
+            .Select(p => System.Text.RegularExpressions.Regex.Match(p, "pid[&_]([0-9a-f]{4})",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            .Select(m => m.Success ? m.Groups[1].Value.ToUpperInvariant() : "?")
+            .Order().ToList();
+        var present = pids.Count == 0 ? "none" : string.Join(", ", pids);
+        if (present == _lastPresent) return;
+        _lastPresent = present;
+        Log?.Invoke($"Logitech interfaces visible: {present}");
     }
 
     /// <summary>Log a waiting message once, not on every periodic check.</summary>

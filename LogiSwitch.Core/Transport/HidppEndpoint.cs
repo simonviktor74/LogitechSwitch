@@ -134,9 +134,9 @@ public sealed class HidppEndpoint : IDisposable
         return p;
     }
 
-    // Device path -> ShortLen, LongLen, or 0 for "not HID++", so each path is looked at once, not on
-    // every periodic check. A failed look is NOT remembered: while a Bluetooth keyboard reconnects its
-    // collections can fail for a moment, and remembering that hid the keyboard until the app restarted.
+    // Device path -> ShortLen or LongLen for collections known to be HID++, so they are looked at once.
+    // Only a positive answer is remembered: while a Bluetooth keyboard reconnects, its collections can
+    // fail or report nonsense for a moment, and remembering "not HID++" hid the keyboard for good.
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> Classified =
         new(StringComparer.OrdinalIgnoreCase);
 
@@ -146,7 +146,7 @@ public sealed class HidppEndpoint : IDisposable
         int outLen;
         try { outLen = d.GetMaxOutputReportLength(); } catch { return 0; }
         var kind = (outLen == ShortLen || outLen == LongLen) && IsVendorHidpp(d) ? outLen : 0;
-        Classified[d.DevicePath] = kind;
+        if (kind != 0) Classified[d.DevicePath] = kind;
         return kind;
     }
 

@@ -17,6 +17,12 @@ public sealed class DeviceSession : IDisposable
     readonly List<HidppDevice> _devices;
     readonly HashSet<string> _emptyPaths;
 
+    // What answered on each Bluetooth path the last time it was here (kept across sessions). Lets an away
+    // mouse be probed less often than an away keyboard: the keyboard coming back must be noticed quickly,
+    // the mouse is only needed when a key is pressed.
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> MousePaths =
+        new(StringComparer.OrdinalIgnoreCase);
+
     DeviceSession(List<HidppEndpoint> endpoints, List<HidppDevice> devices, HashSet<string> emptyPaths)
     {
         _endpoints = endpoints;
@@ -84,7 +90,7 @@ public sealed class DeviceSession : IDisposable
     /// keyboard that came back to this computer's receiver). With <paramref name="includeEmptyPaths"/>,
     /// also reopen the Bluetooth endpoints that were empty before.
     /// </summary>
-    public async Task RescanAsync(bool includeEmptyPaths = false)
+    public async Task RescanAsync(bool includeEmptyPaths = false, bool includeAwayMice = true)
     {
         foreach (var ep in Endpoints.Where(e => e.IsAlive))
         {
@@ -100,6 +106,7 @@ public sealed class DeviceSession : IDisposable
         if (!includeEmptyPaths) return;
         foreach (var path in EmptyPaths)
         {
+            if (!includeAwayMice && MousePaths.ContainsKey(path)) continue;
             var ep = HidppEndpoint.TryOpen(path);
             if (ep == null) continue;
             var found = await ProbeAsync(ep, TextWriter.Null, attempts: 1);
@@ -141,6 +148,11 @@ public sealed class DeviceSession : IDisposable
             var d = new HidppDevice(ep, idx);
             if (!await d.PingAsync(attempts)) continue;
             if (await TryLoadAsync(d, log)) found.Add(d);
+        }
+        if (!ep.IsReceiver && found.Count > 0)
+        {
+            if (found.Any(d => d.IsMouse)) MousePaths[ep.DevicePath] = true;
+            else MousePaths.TryRemove(ep.DevicePath, out _);
         }
         return found;
     }
