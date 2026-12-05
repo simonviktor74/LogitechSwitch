@@ -18,8 +18,10 @@ namespace LogiSwitch.Core.Switching;
 /// </summary>
 public sealed class FollowSupervisor : IAsyncDisposable
 {
-    static readonly TimeSpan CheckInterval = TimeSpan.FromSeconds(5);
-    const int ProbeEmptyEveryNthCheck = 2; // Bluetooth endpoints that were away: every 10 s
+    // While waiting for a Bluetooth keyboard to come back, Windows often raises no device change event,
+    // so this check is what notices it. Until the keys are diverted again a press switches only the
+    // keyboard, so look often.
+    static readonly TimeSpan CheckInterval = TimeSpan.FromSeconds(2);
 
     readonly bool _dryRun;
     readonly SemaphoreSlim _gate = new(1, 1);
@@ -28,7 +30,6 @@ public sealed class FollowSupervisor : IAsyncDisposable
     HidppEndpoint? _keyboardEndpoint;
     CancellationTokenSource? _debounce;
     Timer? _timer;
-    int _checks;
     bool _stopped = true;
     string? _lastWaitMessage;
 
@@ -77,7 +78,7 @@ public sealed class FollowSupervisor : IAsyncDisposable
 
     public async ValueTask DisposeAsync() => await StopAsync();
 
-    void OnTimer() => _ = RefreshAsync(force: false, probeEmpty: ++_checks % ProbeEmptyEveryNthCheck == 0);
+    void OnTimer() => _ = RefreshAsync(force: false, probeEmpty: true);
 
     void OnDevicesChanged(object? sender, DeviceListChangedEventArgs e) => ScheduleRefresh(1000);
 

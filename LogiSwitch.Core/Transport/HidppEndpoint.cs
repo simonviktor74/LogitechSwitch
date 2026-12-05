@@ -266,6 +266,7 @@ public sealed class HidppEndpoint : IDisposable
             lock (_waiters) _waiters.Remove(w);
             return (null, new HidppException($"timeout ({where})", -1));
         }
+        if (w.Tcs.Task.IsCanceled) return (null, new HidppException($"{Name} is gone", -2));
         var d = w.Tcs.Task.Result;
         if (d[2] == 0xFF && d[0] == LongId) return (null, new HidppException($"HID++ 2.0 error 0x{d[5]:X2} ({where})", d[5]));
         if (d[2] == 0x8F) return (null, new HidppException($"HID++ 1.0 error 0x{d[5]:X2} ({where}, device offline?)", d[5]));
@@ -276,6 +277,10 @@ public sealed class HidppEndpoint : IDisposable
     {
         if (!IsAlive) return;
         IsAlive = false;
+        // Nothing will answer any more: let pending requests fail now instead of timing out.
+        List<Waiter> pending;
+        lock (_waiters) { pending = _waiters.ToList(); _waiters.Clear(); }
+        foreach (var w in pending) w.Tcs.TrySetCanceled();
         Closed?.Invoke(this);
     }
 

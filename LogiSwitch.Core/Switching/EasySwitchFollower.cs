@@ -44,9 +44,26 @@ public sealed class EasySwitchFollower : IAsyncDisposable
 
     public async Task StartAsync()
     {
-        await DivertAsync(true);
-        (_, var current) = await _keyboard.GetHostInfoAsync();
-        ThisChannel = current;
+        // Right after a Bluetooth keyboard comes back it often rejects the first writes for a moment.
+        // Giving up here would leave the keys undiverted until the next check, seconds later, and a press
+        // in that gap switches only the keyboard. So keep trying for a couple of seconds.
+        const int attempts = 6;
+        for (int attempt = 1; ; attempt++)
+        {
+            var last = attempt == attempts;
+            try
+            {
+                if (!await DivertAsync(true, logErrors: last))
+                    throw new HidppException($"{_keyboard.Name}: could not divert the Easy-Switch keys", -2);
+                (_, var current) = await _keyboard.GetHostInfoAsync();
+                ThisChannel = current;
+                break;
+            }
+            catch (HidppException) when (!last && _keyboard.Endpoint.IsAlive)
+            {
+                await Task.Delay(400);
+            }
+        }
         _keyboard.Endpoint.Notification += OnNotification;
     }
 
@@ -60,15 +77,18 @@ public sealed class EasySwitchFollower : IAsyncDisposable
     public async ValueTask DisposeAsync() => await StopAsync();
 
     /// <summary>Divert or restore all three Easy-Switch keys, in parallel (one round trip instead of three).</summary>
-    Task DivertAsync(bool on)
+    /// <summary>Returns true if the keyboard took all three.</summary>
+    async Task<bool> DivertAsync(bool on, bool logErrors = true)
     {
-        if (!_keyboard.Endpoint.IsAlive) return Task.CompletedTask; // keyboard gone: nothing to tell it
-        return Task.WhenAll(ControlId.HostSwitchKeys.Select(async cid =>
+        if (!_keyboard.Endpoint.IsAlive) return false; // keyboard gone: nothing to tell it
+        var results = await Task.WhenAll(ControlId.HostSwitchKeys.Select(async cid =>
         {
             var error = await _keyboard.TrySetDivertAsync(cid, on);
-            if (error != null && _keyboard.Endpoint.IsAlive)
+            if (error != null && logErrors && _keyboard.Endpoint.IsAlive)
                 Log?.Invoke($"divert 0x{cid:X4} {(on ? "on" : "off")}: {error.Message}");
+            return error == null;
         }));
+        return results.All(ok => ok);
     }
 
     async void OnNotification(HidppEndpoint endpoint, byte[] report)
