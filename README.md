@@ -124,6 +124,26 @@ from the Start button.
 - Diversion is not persistent: a power cycle of the keyboard always restores the normal behaviour.
 - `switch` really moves the device away from this computer. Make sure you can reach it on the other one.
 
+### Bluetooth notes
+
+- When the keyboard comes back to a Bluetooth computer, its connection often drops and returns once
+  more within a second or two. LogiSwitch checks for it every 2 seconds and retries until the
+  Easy-Switch keys are taken over again. The "Recent activity" menu and the log file
+  (`%LOCALAPPDATA%\LogiSwitch\logiswitch.log`) show each step.
+- Switching away from a Bluetooth computer can take a moment, because both devices are told to
+  leave over the same radio. Switching from a receiver (USB) computer is close to instant.
+- A Bluetooth mouse that is on another computer is looked for every 10 seconds, and again on every
+  Easy-Switch press.
+
+### Debugging: IOException in HidSharp.dll
+
+Running from Visual Studio on a Bluetooth computer, the Output window shows lines like
+`Exception thrown: 'System.IO.IOException' in HidSharp.dll` whenever a device leaves. They are
+expected and handled: HidSharp reports a device that disappears in the middle of a read this way.
+To hide these lines, right-click in the Output window and turn off **Exception Messages**. If the
+debugger ever stops on one, open **Debug > Windows > Exception Settings** and clear
+`System.IO.IOException` under **Common Language Runtime Exceptions**.
+
 ## Solution layout
 
 ```
@@ -162,6 +182,7 @@ dotnet test
 - [x] Divert Easy-Switch keys and make the mouse follow
 - [x] Mouse follows the keyboard between a PC (receiver) and a laptop (Bluetooth)
 - [x] Windows tray app with autostart
+- [x] Laptop (Bluetooth) and PC (receiver) tested together
 - [ ] Confirm with all three computers
 - [ ] Installer / signed release on GitHub
 - [ ] Both directions: switching the mouse moves the keyboard too
