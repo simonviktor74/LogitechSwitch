@@ -39,6 +39,7 @@ public sealed class HidppEndpoint : IDisposable
     readonly HidStream? _short;
     readonly HidStream _long;
     readonly List<Waiter> _waiters = new();
+    int _softwareIdCounter;
     readonly CancellationTokenSource _cts = new();
 
     /// <summary>Raised for every incoming report that did not answer a pending request.</summary>
@@ -228,7 +229,10 @@ public sealed class HidppEndpoint : IDisposable
     public async Task<(byte[]? Payload, HidppException? Error)> TryRequestAsync(byte devIndex, byte featIndex,
         byte function, byte[]? args = null, int timeoutMs = 1500, bool expectReply = true)
     {
-        const byte swId = 0x0E;
+        // Each request gets its own software id (1-15; 0 is for device notifications). A late reply to an
+        // earlier, timed-out request then can't be taken for the answer to this one, which used to give
+        // wrong channel numbers and garbled names right after a Bluetooth reconnect.
+        var swId = (byte)(Interlocked.Increment(ref _softwareIdCounter) % 15 + 1);
         byte fnSw = (byte)((function << 4) | swId);
         var r = new byte[LongLen];
         r[0] = LongId; r[1] = devIndex; r[2] = featIndex; r[3] = fnSw;

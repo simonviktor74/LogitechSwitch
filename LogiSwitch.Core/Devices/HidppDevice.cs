@@ -118,14 +118,26 @@ public sealed class HidppDevice
     {
         var f = Find(Feature.ChangeHost) ?? throw new HidppException("device has no CHANGE_HOST", 0);
         var r = await Call(f, 0);
-        return (r[0], r[1] + 1);
+        int count = r[0], current = r[1] + 1;
+        if (count is < 1 or > 6 || current > count)
+            throw new HidppException($"implausible host info ({count} channels, current {current})", -3);
+        return (count, current);
     }
 
     /// <summary>Switch to channel (1-based). The device leaves immediately and usually never replies.</summary>
     public async Task SetHostAsync(int channel)
     {
-        var f = Find(Feature.ChangeHost) ?? throw new HidppException("device has no CHANGE_HOST", 0);
-        await Endpoint.RequestAsync(Index, f, 1, [(byte)(channel - 1)], expectReply: false);
+        var error = await TrySetHostAsync(channel);
+        if (error != null) throw error;
+    }
+
+    /// <summary>Like <see cref="SetHostAsync"/>, but returns the failure (null when the command was sent).</summary>
+    public async Task<HidppException?> TrySetHostAsync(int channel)
+    {
+        var f = Find(Feature.ChangeHost);
+        if (f == null) return new HidppException("device has no CHANGE_HOST", 0);
+        var (_, error) = await Endpoint.TryRequestAsync(Index, f.Value, 1, [(byte)(channel - 1)], expectReply: false);
+        return error;
     }
 
     // ---- REPROG_CONTROLS_V4 (0x1B04) ----

@@ -104,17 +104,27 @@ public sealed class EasySwitchFollower : IAsyncDisposable
             var clock = System.Diagnostics.Stopwatch.StartNew();
             var mouse = await GetMouseAsync();
 
-            // Give the keys back (so they work normally on the other computer, even without this app)
-            // and send the mouse off at the same time. Nothing here waits for the mouse to answer:
-            // the keyboard must never be held up by a sleeping or missing mouse.
-            var restoreKeys = DivertAsync(false);
-            if (mouse != null)
+            // 1. Give the keys back, so they work normally on the other computer even without this app.
+            await DivertAsync(false);
+
+            // 2. Send both devices off at the same time, each write on its own thread. Once one device
+            //    starts leaving, the Bluetooth radio is busy and later writes can stall for seconds, so
+            //    neither may wait for the other. Nothing waits for the mouse to answer either.
+            var mouseSent = mouse == null ? Task.FromResult<HidppException?>(null) : Task.Run(() => mouse.TrySetHostAsync(ch));
+            var keyboardSent = Task.Run(() => _keyboard.TrySetHostAsync(ch));
+            var keyboardError = await keyboardSent;
+            var mouseError = await mouseSent;
+
+            if (keyboardError != null) await Task.Delay(500); // a keyboard that is leaving may take a moment to drop
+            if (mouseError != null && mouse!.Endpoint.IsAlive) Log?.Invoke($"mouse switch failed: {mouseError.Message}");
+            if (keyboardError != null && _keyboard.Endpoint.IsAlive)
             {
-                try { await mouse.SetHostAsync(ch); }
-                catch (HidppException ex) { Log?.Invoke($"mouse switch failed: {ex.Message}"); }
+                // The keyboard is still here, so it really did not get the command.
+                Log?.Invoke($"keyboard switch failed: {keyboardError.Message}");
+                await DivertAsync(true);
+                return;
             }
-            await restoreKeys;
-            await _keyboard.SetHostAsync(ch);
+            // A keyboard that is already gone (write failed because it disconnected) has switched: that's success.
 
             Log?.Invoke($"{(mouse != null ? "mouse and keyboard" : "keyboard")} -> channel {ch} ({clock.ElapsedMilliseconds} ms on this side)");
             ChannelSwitched?.Invoke(ch);
