@@ -1,0 +1,206 @@
+using HidSharp;
+
+namespace LogiSwitch.Proto;
+
+/// <summary>
+/// One Logitech HID++ "pipe" on Windows: either a receiver (Unifying/Bolt, devices at index 1..6)
+/// or a device connected directly over Bluetooth/USB (device index 0xFF).
+///
+/// Windows splits the vendor HID interface into separate top-level collections:
+///   short reports (ID 0x10, 7 bytes)  -> usage FF00:0001
+///   long reports  (ID 0x11, 20 bytes) -> usage FF00:0002 (or FF43:0202 on Bluetooth)
+/// A report must be written to the collection that owns its report ID, and incoming
+/// reports arrive on whichever collection owns their ID, so we read from both.
+/// </summary>
+public sealed class HidppEndpoint : IDisposable
+{
+    public const byte ShortId = 0x10, LongId = 0x11;
+    public const int ShortLen = 7, LongLen = 20;
+
+    // Known Logitech receiver product IDs (Unifying, Nano, Lightspeed, Bolt).
+    static readonly HashSet<int> ReceiverPids = new()
+    {
+        0xC52B, 0xC532, 0xC517, 0xC52F, 0xC526, 0xC52E, 0xC531, 0xC534, 0xC539,
+        0xC53A, 0xC53F, 0xC541, 0xC545, 0xC547, 0xC548,
+    };
+
+    public string Name { get; }
+    public int ProductId { get; }
+    public bool IsReceiver => ReceiverPids.Contains(ProductId);
+    public bool HasShortCollection => _short != null;
+
+    readonly HidStream? _short;
+    readonly HidStream _long;
+    readonly List<Waiter> _waiters = new();
+    readonly CancellationTokenSource _cts = new();
+
+    /// <summary>Raised for every incoming report that did not answer a pending request.</summary>
+    public event Action<HidppEndpoint, byte[]>? Notification;
+    /// <summary>Raised for every incoming report (for raw logging).</summary>
+    public event Action<HidppEndpoint, byte[]>? Raw;
+
+    sealed record Waiter(Func<byte[], bool> Match, TaskCompletionSource<byte[]> Tcs);
+
+    HidppEndpoint(string name, int pid, HidStream? shortStream, HidStream longStream)
+    {
+        Name = name; ProductId = pid; _short = shortStream; _long = longStream;
+        StartReader(_long);
+        if (_short != null) StartReader(_short);
+    }
+
+    /// <summary>Find all Logitech HID++ endpoints on this machine.</summary>
+    public static List<HidppEndpoint> OpenAll(TextWriter log)
+    {
+        var result = new List<HidppEndpoint>();
+        var all = DeviceList.Local.GetHidDevices(0x046D).ToList();
+
+        // Group collections that belong to the same physical interface.
+        // Windows device paths look like ...&mi_02&col01#... ; strip the &colNN part.
+        foreach (var group in all.GroupBy(d => InterfaceKey(d.DevicePath)))
+        {
+            HidDevice? shortDev = null, longDev = null;
+            foreach (var d in group)
+            {
+                int outLen;
+                try { outLen = d.GetMaxOutputReportLength(); } catch { continue; }
+                if (outLen == ShortLen && IsVendorHidpp(d)) shortDev = d;
+                else if (outLen == LongLen && IsVendorHidpp(d)) longDev = d;
+            }
+            if (longDev == null) continue;
+
+            string name;
+            try { name = longDev.GetProductName(); } catch { name = "Logitech device"; }
+            try
+            {
+                var ls = longDev.Open();
+                HidStream? ss = null;
+                if (shortDev != null) { try { ss = shortDev.Open(); } catch { /* optional */ } }
+                result.Add(new HidppEndpoint($"{name} [{longDev.ProductID:X4}]", longDev.ProductID, ss, ls));
+            }
+            catch (Exception ex)
+            {
+                log.WriteLine($"  ! could not open {name} ({longDev.ProductID:X4}): {ex.Message}");
+            }
+        }
+        return result;
+    }
+
+    static string InterfaceKey(string path)
+    {
+        // e.g. hid#vid_046d&pid_c52b&mi_02&col01#8&2aefa426&0&0000#{guid}
+        // Collections of one interface differ only in "&colNN" and the last "&NNNN" of the instance id.
+        var p = path.ToLowerInvariant();
+        p = System.Text.RegularExpressions.Regex.Replace(p, "&col[0-9a-f]+", "");
+        p = System.Text.RegularExpressions.Regex.Replace(p, "&[0-9a-f]{4}#", "#");
+        return p;
+    }
+
+    static bool IsVendorHidpp(HidDevice d)
+    {
+        try
+        {
+            var desc = d.GetReportDescriptor();
+            foreach (var item in desc.DeviceItems)
+                foreach (var usage in item.Usages.GetAllValues())
+                {
+                    uint page = usage >> 16;
+                    if (page == 0xFF00 || page == 0xFF43) return true;
+                }
+            return false;
+        }
+        catch { return true; } // if we can't parse, trust the report length
+    }
+
+    void StartReader(HidStream s)
+    {
+        s.ReadTimeout = Timeout.Infinite;
+        var t = new Thread(() =>
+        {
+            var buf = new byte[s.Device.GetMaxInputReportLength()];
+            while (!_cts.IsCancellationRequested)
+            {
+                int n;
+                try { n = s.Read(buf, 0, buf.Length); }
+                catch (TimeoutException) { continue; }
+                catch { break; }
+                if (n <= 0) continue;
+                var data = buf.Take(n).ToArray();
+                if (data[0] != ShortId && data[0] != LongId) continue;
+                Dispatch(data);
+            }
+        }) { IsBackground = true, Name = "hidpp-reader " + Name };
+        t.Start();
+    }
+
+    static readonly bool Debug = Environment.GetEnvironmentVariable("LOGISWITCH_DEBUG") == "1";
+
+    void Dispatch(byte[] data)
+    {
+        if (Debug) Console.WriteLine($"    <- {Name} {Convert.ToHexString(data)}");
+        Raw?.Invoke(this, data);
+        Waiter? hit = null;
+        lock (_waiters)
+        {
+            hit = _waiters.FirstOrDefault(w => w.Match(data));
+            if (hit != null) _waiters.Remove(hit);
+        }
+        if (hit != null) hit.Tcs.TrySetResult(data);
+        else Notification?.Invoke(this, data);
+    }
+
+    public void Write(byte[] report)
+    {
+        var s = report[0] == ShortId ? _short : _long;
+        if (s == null) throw new InvalidOperationException("This endpoint has no short-report collection.");
+        if (Debug) Console.WriteLine($"    -> {Name} {Convert.ToHexString(report)}");
+        lock (s) s.Write(report);
+    }
+
+    /// <summary>
+    /// Send a HID++ 2.0 request (long report) and wait for the matching reply.
+    /// Returns the reply payload (bytes after the 4-byte header), or throws HidppException.
+    /// </summary>
+    public async Task<byte[]> RequestAsync(byte devIndex, byte featIndex, byte function, byte[]? args = null,
+        int timeoutMs = 1500, bool expectReply = true)
+    {
+        const byte swId = 0x0E;
+        byte fnSw = (byte)((function << 4) | swId);
+        var r = new byte[LongLen];
+        r[0] = LongId; r[1] = devIndex; r[2] = featIndex; r[3] = fnSw;
+        args?.CopyTo(r, 4);
+
+        if (!expectReply) { Write(r); return Array.Empty<byte>(); }
+
+        var w = new Waiter(d =>
+            d[1] == devIndex && (
+                (d[2] == featIndex && d[3] == fnSw) ||                                   // normal reply
+                (d[0] == LongId && d[2] == 0xFF && d[3] == featIndex && d[4] == fnSw) ||  // HID++ 2.0 error
+                (d[0] == ShortId && d[2] == 0x8F && d[3] == featIndex && d[4] == fnSw)),  // HID++ 1.0 error (e.g. device offline)
+            new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously));
+        lock (_waiters) _waiters.Add(w);
+        Write(r);
+
+        var done = await Task.WhenAny(w.Tcs.Task, Task.Delay(timeoutMs));
+        if (done != w.Tcs.Task)
+        {
+            lock (_waiters) _waiters.Remove(w);
+            throw new HidppException($"timeout (dev {devIndex:X2} feat {featIndex:X2} fn {function})", -1);
+        }
+        var d = w.Tcs.Task.Result;
+        if (d[2] == 0xFF && d[0] == LongId) throw new HidppException($"HID++ 2.0 error 0x{d[5]:X2}", d[5]);
+        if (d[2] == 0x8F) throw new HidppException($"HID++ 1.0 error 0x{d[5]:X2} (device offline?)", d[5]);
+        return d.Skip(4).ToArray();
+    }
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        try { _short?.Dispose(); } catch { }
+        try { _long.Dispose(); } catch { }
+    }
+}
+
+public sealed class HidppException(string message, int code) : Exception(message)
+{
+    public int Code { get; } = code;
+}
