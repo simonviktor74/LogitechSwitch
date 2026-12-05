@@ -7,11 +7,7 @@
     <File Path="LICENSE" />
     <File Path="README.md" />
   </Folder>
-  <Folder Name="/src/">
-    <Project Path="src/LogiSwitch.Cli/LogiSwitch.Cli.csproj" />
-    <Project Path="src/LogiSwitch.Core/LogiSwitch.Core.csproj" />
-  </Folder>
-  <Folder Name="/tests/">
-    <Project Path="tests/LogiSwitch.Core.Tests/LogiSwitch.Core.Tests.csproj" />
-  </Folder>
+  <Project Path="LogiSwitch.Cli/LogiSwitch.Cli.csproj" />
+  <Project Path="LogiSwitch.Core/LogiSwitch.Core.csproj" />
+  <Project Path="LogiSwitch.Core.Tests/LogiSwitch.Core.Tests.csproj" />
 </Solution>

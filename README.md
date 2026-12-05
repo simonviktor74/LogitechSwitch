@@ -26,18 +26,25 @@ switches the keyboard; it sends a HID++ notification to this PC instead. The app
 When the keyboard comes back to this PC, the app diverts the keys again. Pair both devices to
 the same channel number on every computer (e.g. PC = 3, laptop A = 1, laptop B = 2).
 
-## Repository layout
+## Solution layout
 
 ```
-LogiSwitch.slnx                 solution (open in Visual Studio 2022 17.13+ or Rider)
-Directory.Build.props           shared settings (net10.0, nullable, version)
-Directory.Packages.props        central NuGet versions
-src/
-  LogiSwitch.Core/              HID++ library: discovery, CHANGE_HOST, key diversion
-    Hidpp/
-  LogiSwitch.Cli/               command line tool (logiswitch.exe)
-tests/
-  LogiSwitch.Core.Tests/        xUnit tests
+LogiSwitch.slnx                  open in Visual Studio 2022 (17.13+) or Rider
+Directory.Build.props            shared settings (net10.0, nullable, version)
+Directory.Packages.props         central NuGet versions
+
+LogiSwitch.Core/                 class library
+  Transport/                     HidppEndpoint: opens the receiver / Bluetooth HID++ collections
+  Protocol/                      Feature and control IDs, notification parsing, HidppException
+  Devices/                       HidppDevice, DeviceSession (discovery), ReprogControl, DeviceKind
+  Switching/                     EasySwitchFollower: the "mouse follows keyboard" logic
+
+LogiSwitch.Cli/                  console app (logiswitch.exe)
+  Commands/                      ICommand and one class per command
+  Common/                        console helpers
+  Properties/launchSettings.json Visual Studio debug profiles (list, follow, watch, ...)
+
+LogiSwitch.Core.Tests/           xUnit tests, same folders as the library
 ```
 
 ## Build and test
@@ -50,13 +57,13 @@ dotnet test
 ## Usage
 
 ```powershell
-dotnet run --project src/LogiSwitch.Cli -- list                # devices, features, channels, divertable keys
-dotnet run --project src/LogiSwitch.Cli -- watch               # log raw HID++ traffic
-dotnet run --project src/LogiSwitch.Cli -- divert-test         # divert + restore the Easy-Switch keys
-dotnet run --project src/LogiSwitch.Cli -- follow --dry-run    # print Easy-Switch presses, switch nothing
-dotnet run --project src/LogiSwitch.Cli -- follow              # the real thing
-dotnet run --project src/LogiSwitch.Cli -- switch mouse 2      # send the mouse to channel 2
-dotnet run --project src/LogiSwitch.Cli -- restore             # give the Easy-Switch keys back if the app was killed
+dotnet run --project LogiSwitch.Cli -- list                # devices, features, channels, divertable keys
+dotnet run --project LogiSwitch.Cli -- watch               # log raw HID++ traffic
+dotnet run --project LogiSwitch.Cli -- divert-test         # divert + restore the Easy-Switch keys
+dotnet run --project LogiSwitch.Cli -- follow --dry-run    # print Easy-Switch presses, switch nothing
+dotnet run --project LogiSwitch.Cli -- follow              # the real thing
+dotnet run --project LogiSwitch.Cli -- switch mouse 2      # send the mouse to channel 2
+dotnet run --project LogiSwitch.Cli -- restore             # give the Easy-Switch keys back if the app was killed
 ```
 
 Set `LOGISWITCH_DEBUG=1` to print every HID++ report sent and received.

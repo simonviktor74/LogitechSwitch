@@ -17,7 +17,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\LogiSwitch.Core\LogiSwitch.Core.csproj" />
+    <ProjectReference Include="..\LogiSwitch.Core\LogiSwitch.Core.csproj" />
   </ItemGroup>
 
 </Project>

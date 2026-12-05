@@ -1,0 +1,27 @@
+{
+  "profiles": {
+    "help": {
+      "commandName": "Project"
+    },
+    "list": {
+      "commandName": "Project",
+      "commandLineArgs": "list"
+    },
+    "follow (dry run)": {
+      "commandName": "Project",
+      "commandLineArgs": "follow --dry-run"
+    },
+    "follow": {
+      "commandName": "Project",
+      "commandLineArgs": "follow"
+    },
+    "watch": {
+      "commandName": "Project",
+      "commandLineArgs": "watch"
+    },
+    "restore": {
+      "commandName": "Project",
+      "commandLineArgs": "restore"
+    }
+  }
+}

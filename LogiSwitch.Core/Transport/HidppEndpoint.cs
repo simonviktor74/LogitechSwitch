@@ -1,6 +1,7 @@
 using HidSharp;
+using LogiSwitch.Core.Protocol;
 
-namespace LogiSwitch.Core.Hidpp;
+namespace LogiSwitch.Core.Transport;
 
 /// <summary>
 /// One Logitech HID++ "pipe" on Windows: either a receiver (Unifying/Bolt, devices at index 1..6)

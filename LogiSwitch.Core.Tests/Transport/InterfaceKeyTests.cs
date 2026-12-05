@@ -1,6 +1,6 @@
-using LogiSwitch.Core.Hidpp;
+using LogiSwitch.Core.Transport;
 
-namespace LogiSwitch.Core.Tests;
+namespace LogiSwitch.Core.Tests.Transport;
 
 public class InterfaceKeyTests
 {

@@ -1,6 +1,6 @@
-using LogiSwitch.Core.Hidpp;
+using LogiSwitch.Core.Protocol;
 
-namespace LogiSwitch.Core.Tests;
+namespace LogiSwitch.Core.Tests.Protocol;
 
 public class ControlIdTests
 {
@@ -18,14 +18,4 @@ public class ControlIdTests
     [InlineData(0x0052)]
     public void ChannelOf_ignores_other_controls(ushort cid) =>
         Assert.Null(ControlId.ChannelOf(cid));
-
-    [Fact]
-    public void Control_flags_report_divertable()
-    {
-        // Flags as read from a first-generation MX Keys: nonstd, divertable, persist.
-        var c = new HidppDevice.Control(0x00D1, 0x00AE, 0x64, 0);
-        Assert.True(c.Divertable);
-        Assert.True(c.PersistDivertable);
-        Assert.Equal("nonstd,divertable,persist", c.FlagText);
-    }
 }

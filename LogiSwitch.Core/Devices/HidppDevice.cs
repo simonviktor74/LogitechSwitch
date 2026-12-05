@@ -1,6 +1,8 @@
 using System.Text;
+using LogiSwitch.Core.Protocol;
+using LogiSwitch.Core.Transport;
 
-namespace LogiSwitch.Core.Hidpp;
+namespace LogiSwitch.Core.Devices;
 
 /// <summary>A device reachable through an endpoint at a given device index.</summary>
 public sealed class HidppDevice
@@ -8,19 +10,15 @@ public sealed class HidppDevice
     public HidppEndpoint Endpoint { get; }
     public byte Index { get; }
     public string Name { get; private set; } = "?";
-    public int DeviceType { get; private set; } = -1; // 0 keyboard, 3 mouse, ...
+    public DeviceKind Kind { get; private set; } = DeviceKind.Unknown;
     public double Protocol { get; private set; }
     public Dictionary<byte, ushort> FeaturesByIndex { get; } = new();
 
     public HidppDevice(HidppEndpoint ep, byte index) { Endpoint = ep; Index = index; }
 
-    public bool IsKeyboard => DeviceType == 0;
-    public bool IsMouse => DeviceType is 3 or 4 or 5;
-    public string TypeName => DeviceType switch
-    {
-        0 => "keyboard", 1 => "remote", 2 => "numpad", 3 => "mouse", 4 => "trackpad",
-        5 => "trackball", 6 => "presenter", 7 => "receiver", _ => "unknown",
-    };
+    public bool IsKeyboard => Kind == DeviceKind.Keyboard;
+    public bool IsMouse => Kind is DeviceKind.Mouse or DeviceKind.Trackpad or DeviceKind.Trackball;
+    public string TypeName => Kind.ToString().ToLowerInvariant();
 
     /// <summary>HID++ 2.0 call with a couple of retries on timeout (Options+ or a sleeping device can drop one).</summary>
     public async Task<byte[]> Call(byte feat, byte fn, params byte[] args)
@@ -83,7 +81,7 @@ public sealed class HidppDevice
                 if (r[0] == 0) break;
             }
             Name = sb.ToString();
-            try { DeviceType = (await Call(dn, 2))[0]; } catch (HidppException) { }
+            try { Kind = (DeviceKind)(await Call(dn, 2))[0]; } catch (HidppException) { }
         }
     }
 
@@ -112,25 +110,15 @@ public sealed class HidppDevice
 
     // ---- REPROG_CONTROLS_V4 (0x1B04) ----
 
-    public sealed record Control(ushort Cid, ushort Tid, byte Flags, byte AddFlags)
-    {
-        public bool Divertable => (Flags & 0x20) != 0;
-        public bool PersistDivertable => (Flags & 0x40) != 0;
-        public string FlagText =>
-            string.Join(",", new[] { (0x01, "mse"), (0x02, "fn"), (0x04, "nonstd"), (0x08, "fntoggle"),
-                (0x10, "reprog"), (0x20, "divertable"), (0x40, "persist"), (0x80, "virtual") }
-                .Where(f => (Flags & f.Item1) != 0).Select(f => f.Item2));
-    }
-
-    public async Task<List<Control>> GetControlsAsync()
+    public async Task<List<ReprogControl>> GetControlsAsync()
     {
         var f = Find(Feature.ReprogControlsV4) ?? throw new HidppException("device has no REPROG_CONTROLS_V4", 0);
         int count = (await Call(f, 0))[0];
-        var list = new List<Control>();
+        var list = new List<ReprogControl>();
         for (byte i = 0; i < count; i++)
         {
             var r = await Call(f, 1, i);
-            list.Add(new Control((ushort)(r[0] << 8 | r[1]), (ushort)(r[2] << 8 | r[3]), r[4], r[8]));
+            list.Add(new ReprogControl((ushort)(r[0] << 8 | r[1]), (ushort)(r[2] << 8 | r[3]), r[4], r[8]));
         }
         return list;
     }
