@@ -48,17 +48,23 @@ public sealed class HidppEndpoint : IDisposable
 
     sealed record Waiter(Func<byte[], bool> Match, TaskCompletionSource<byte[]> Tcs);
 
-    HidppEndpoint(string name, int pid, HidStream? shortStream, HidStream longStream)
+    /// <summary>Windows device path of the long-report collection; identifies this endpoint.</summary>
+    public string DevicePath { get; }
+
+    HidppEndpoint(string name, int pid, string path, HidStream? shortStream, HidStream longStream)
     {
-        Name = name; ProductId = pid; _short = shortStream; _long = longStream;
+        Name = name; ProductId = pid; DevicePath = path; _short = shortStream; _long = longStream;
         StartReader(_long);
         if (_short != null) StartReader(_short);
     }
 
-    /// <summary>Find all Logitech HID++ endpoints on this machine.</summary>
-    public static List<HidppEndpoint> OpenAll(TextWriter log)
+    /// <summary>Device paths of all Logitech HID++ endpoints present right now (cheap; opens nothing).</summary>
+    public static HashSet<string> PresentPaths() =>
+        FindCollections().Select(c => c.Long.DevicePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The short and long HID++ collections of each Logitech interface.</summary>
+    static IEnumerable<(HidDevice? Short, HidDevice Long)> FindCollections()
     {
-        var result = new List<HidppEndpoint>();
         var all = DeviceList.Local.GetHidDevices(0x046D).ToList();
 
         // Group collections that belong to the same physical interface.
@@ -73,7 +79,16 @@ public sealed class HidppEndpoint : IDisposable
                 if (outLen == ShortLen && IsVendorHidpp(d)) shortDev = d;
                 else if (outLen == LongLen && IsVendorHidpp(d)) longDev = d;
             }
-            if (longDev == null) continue;
+            if (longDev != null) yield return (shortDev, longDev);
+        }
+    }
+
+    /// <summary>Find and open all Logitech HID++ endpoints on this machine.</summary>
+    public static List<HidppEndpoint> OpenAll(TextWriter log)
+    {
+        var result = new List<HidppEndpoint>();
+        foreach (var (shortDev, longDev) in FindCollections())
+        {
 
             string name;
             try { name = longDev.GetProductName(); } catch { name = "Logitech device"; }
@@ -82,7 +97,7 @@ public sealed class HidppEndpoint : IDisposable
                 var ls = longDev.Open();
                 HidStream? ss = null;
                 if (shortDev != null) { try { ss = shortDev.Open(); } catch { /* optional */ } }
-                result.Add(new HidppEndpoint($"{name} [{longDev.ProductID:X4}]", longDev.ProductID, ss, ls));
+                result.Add(new HidppEndpoint($"{name} [{longDev.ProductID:X4}]", longDev.ProductID, longDev.DevicePath, ss, ls));
             }
             catch (Exception ex)
             {
@@ -175,13 +190,29 @@ public sealed class HidppEndpoint : IDisposable
     public async Task<byte[]> RequestAsync(byte devIndex, byte featIndex, byte function, byte[]? args = null,
         int timeoutMs = 1500, bool expectReply = true)
     {
+        var (payload, error) = await TryRequestAsync(devIndex, featIndex, function, args, timeoutMs, expectReply);
+        return error == null ? payload! : throw error;
+    }
+
+    /// <summary>
+    /// Like <see cref="RequestAsync"/>, but returns the failure instead of throwing it. Used where failure
+    /// is normal (pinging empty receiver slots), so debuggers don't fill up with first-chance exceptions.
+    /// </summary>
+    public async Task<(byte[]? Payload, HidppException? Error)> TryRequestAsync(byte devIndex, byte featIndex,
+        byte function, byte[]? args = null, int timeoutMs = 1500, bool expectReply = true)
+    {
         const byte swId = 0x0E;
         byte fnSw = (byte)((function << 4) | swId);
         var r = new byte[LongLen];
         r[0] = LongId; r[1] = devIndex; r[2] = featIndex; r[3] = fnSw;
         args?.CopyTo(r, 4);
 
-        if (!expectReply) { Write(r); return Array.Empty<byte>(); }
+        if (!IsAlive) return (null, new HidppException($"{Name} is gone", -2));
+        if (!expectReply)
+        {
+            try { Write(r); } catch (Exception ex) when (ex is IOException or ObjectDisposedException) { return (null, new HidppException($"{Name}: write failed: {ex.Message}", -2)); }
+            return (Array.Empty<byte>(), null);
+        }
 
         var w = new Waiter(d =>
             d[1] == devIndex && (
@@ -190,18 +221,24 @@ public sealed class HidppEndpoint : IDisposable
                 (d[0] == ShortId && d[2] == 0x8F && d[3] == featIndex && d[4] == fnSw)),  // HID++ 1.0 error (e.g. device offline)
             new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously));
         lock (_waiters) _waiters.Add(w);
-        Write(r);
+        try { Write(r); }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            lock (_waiters) _waiters.Remove(w);
+            return (null, new HidppException($"{Name}: write failed: {ex.Message}", -2));
+        }
 
+        var where = $"dev {devIndex:X2} feat {featIndex:X2} fn {function}";
         var done = await Task.WhenAny(w.Tcs.Task, Task.Delay(timeoutMs));
         if (done != w.Tcs.Task)
         {
             lock (_waiters) _waiters.Remove(w);
-            throw new HidppException($"timeout (dev {devIndex:X2} feat {featIndex:X2} fn {function})", -1);
+            return (null, new HidppException($"timeout ({where})", -1));
         }
         var d = w.Tcs.Task.Result;
-        if (d[2] == 0xFF && d[0] == LongId) throw new HidppException($"HID++ 2.0 error 0x{d[5]:X2}", d[5]);
-        if (d[2] == 0x8F) throw new HidppException($"HID++ 1.0 error 0x{d[5]:X2} (device offline?)", d[5]);
-        return d.Skip(4).ToArray();
+        if (d[2] == 0xFF && d[0] == LongId) return (null, new HidppException($"HID++ 2.0 error 0x{d[5]:X2} ({where})", d[5]));
+        if (d[2] == 0x8F) return (null, new HidppException($"HID++ 1.0 error 0x{d[5]:X2} ({where}, device offline?)", d[5]));
+        return (d.Skip(4).ToArray(), null);
     }
 
     void MarkClosed()

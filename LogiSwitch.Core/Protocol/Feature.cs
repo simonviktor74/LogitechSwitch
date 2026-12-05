@@ -9,6 +9,14 @@ public static class Feature
     public const ushort ChangeHost = 0x1814;
     public const ushort HostsInfo = 0x1815;
     public const ushort ReprogControlsV4 = 0x1B04;
+    public const ushort Backlight2 = 0x1982;
+    public const ushort SmartShift = 0x2110;
+    public const ushort HiresWheel = 0x2121;
+    public const ushort ThumbWheel = 0x2150;
+    public const ushort AdjustableDpi = 0x2201;
+    public const ushort FnInversion = 0x40A3;
+    public const ushort LockKeyState = 0x4220;
+    public const ushort DisableKeys = 0x4521;
 
     public static string Describe(ushort id) => id switch
     {

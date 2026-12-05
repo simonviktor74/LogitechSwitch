@@ -36,14 +36,13 @@ public sealed class HidppDevice
         // A sleeping device may need a moment to wake; retry timeouts, but give up on an explicit error.
         for (int attempt = 0; attempt < 3; attempt++)
         {
-            try
+            var (r, error) = await Endpoint.TryRequestAsync(Index, 0x00, 1, [0, 0, 0x5A], timeoutMs: 1500);
+            if (error == null)
             {
-                var r = await Endpoint.RequestAsync(Index, 0x00, 1, [0, 0, 0x5A], timeoutMs: 1500);
-                Protocol = r[0] + r[1] / 10.0;
+                Protocol = r![0] + r[1] / 10.0;
                 return r[0] >= 2; // HID++ 2.0 or later
             }
-            catch (HidppException ex) when (ex.Code == -1) { }
-            catch (HidppException) { return false; }
+            if (error.Code != -1) return false;
         }
         return false;
     }
@@ -57,6 +56,8 @@ public sealed class HidppDevice
     /// <summary>Read the device name, type and full feature table.</summary>
     public async Task LoadAsync()
     {
+        FeaturesByIndex.Clear();
+        Kind = DeviceKind.Unknown;
         var fs = await GetFeatureIndexAsync(Feature.FeatureSet);
         if (fs != 0)
         {
@@ -83,6 +84,18 @@ public sealed class HidppDevice
             Name = sb.ToString();
             try { Kind = (DeviceKind)(await Call(dn, 2))[0]; } catch (HidppException) { }
         }
+        if (Kind == DeviceKind.Unknown) Kind = GuessKind(FeaturesByIndex.Values);
+    }
+
+    /// <summary>Device type from its features, for devices that don't report one.</summary>
+    public static DeviceKind GuessKind(IEnumerable<ushort> features)
+    {
+        var set = features.ToHashSet();
+        if (set.Overlaps([Feature.AdjustableDpi, Feature.HiresWheel, Feature.SmartShift, Feature.ThumbWheel]))
+            return DeviceKind.Mouse;
+        if (set.Overlaps([Feature.DisableKeys, Feature.FnInversion, Feature.Backlight2, Feature.LockKeyState]))
+            return DeviceKind.Keyboard;
+        return DeviceKind.Unknown;
     }
 
     public byte? Find(ushort featureId)

@@ -35,7 +35,16 @@ public sealed class DeviceSession : IDisposable
     /// </summary>
     public async Task<HidppDevice?> FindMouseAgainAsync()
     {
-        if (Mouse != null) return Mouse;
+        if (Mouse == null) await RescanAsync();
+        return Mouse;
+    }
+
+    /// <summary>
+    /// Ping the receiver slots and Bluetooth endpoints that had no device, and add any that answer now
+    /// (a device that woke up, or a keyboard that came back to this computer's receiver).
+    /// </summary>
+    public async Task RescanAsync()
+    {
         foreach (var ep in Endpoints.Where(e => e.IsAlive))
         {
             foreach (var idx in SlotsOf(ep))
@@ -43,11 +52,9 @@ public sealed class DeviceSession : IDisposable
                 if (_devices.Any(d => d.Endpoint == ep && d.Index == idx)) continue;
                 var d = new HidppDevice(ep, idx);
                 if (!await d.PingAsync()) continue;
-                try { await d.LoadAsync(); } catch (HidppException) { continue; }
-                _devices.Add(d);
+                if (await TryLoadAsync(d, TextWriter.Null)) _devices.Add(d);
             }
         }
-        return Mouse;
     }
 
     static IEnumerable<byte> SlotsOf(HidppEndpoint ep) =>
@@ -65,12 +72,36 @@ public sealed class DeviceSession : IDisposable
             {
                 var d = new HidppDevice(ep, idx);
                 if (!await d.PingAsync()) continue;
-                try { await d.LoadAsync(); }
-                catch (HidppException ex) { log.WriteLine($"  ! {ep.Name} idx {idx}: {ex.Message}"); }
-                devices.Add(d);
+                if (await TryLoadAsync(d, log)) devices.Add(d);
             }
         }
         return new DeviceSession(endpoints, devices);
+    }
+
+    /// <summary>
+    /// Read the device's name, type and features. A device that is still connecting (typical right after a
+    /// Bluetooth reconnect) can reject requests for a moment, so retry a few times.
+    /// </summary>
+    static async Task<bool> TryLoadAsync(HidppDevice d, TextWriter log)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await d.LoadAsync();
+                return true;
+            }
+            catch (HidppException ex) when (attempt < 3)
+            {
+                log.WriteLine($"  {d.Endpoint.Name} idx {d.Index:X2}: {ex.Message}, retrying");
+                await Task.Delay(500 * attempt);
+            }
+            catch (HidppException ex)
+            {
+                log.WriteLine($"  ! {d.Endpoint.Name} idx {d.Index:X2}: {ex.Message}, skipped");
+                return false;
+            }
+        }
     }
 
     public void Dispose()
