@@ -30,6 +30,12 @@ public sealed class HidppEndpoint : IDisposable
     public bool IsReceiver => ReceiverPids.Contains(ProductId);
     public bool HasShortCollection => _short != null;
 
+    /// <summary>False once the device went away (e.g. a Bluetooth device switched to another host).</summary>
+    public bool IsAlive { get; private set; } = true;
+
+    /// <summary>Raised once when the endpoint stops working because the device went away.</summary>
+    public event Action<HidppEndpoint>? Closed;
+
     readonly HidStream? _short;
     readonly HidStream _long;
     readonly List<Waiter> _waiters = new();
@@ -124,7 +130,11 @@ public sealed class HidppEndpoint : IDisposable
                 int n;
                 try { n = s.Read(buf, 0, buf.Length); }
                 catch (TimeoutException) { continue; }
-                catch { break; }
+                catch
+                {
+                    if (!_cts.IsCancellationRequested) MarkClosed();
+                    break;
+                }
                 if (n <= 0) continue;
                 var data = buf.Take(n).ToArray();
                 if (data[0] != ShortId && data[0] != LongId) continue;
@@ -192,6 +202,13 @@ public sealed class HidppEndpoint : IDisposable
         if (d[2] == 0xFF && d[0] == LongId) throw new HidppException($"HID++ 2.0 error 0x{d[5]:X2}", d[5]);
         if (d[2] == 0x8F) throw new HidppException($"HID++ 1.0 error 0x{d[5]:X2} (device offline?)", d[5]);
         return d.Skip(4).ToArray();
+    }
+
+    void MarkClosed()
+    {
+        if (!IsAlive) return;
+        IsAlive = false;
+        Closed?.Invoke(this);
     }
 
     public void Dispose()

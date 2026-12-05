@@ -20,7 +20,8 @@ Run `list` to check your own devices.
 |---|---|---|
 | MX Keys (1st gen) | Unifying receiver | Detected, Easy-Switch keys divertable |
 | MX Master 2S | Unifying receiver | Detected, `CHANGE_HOST` supported |
-| Bolt receivers, Bluetooth | | Expected to work, not tested yet |
+| MX Keys, MX Master 2S | Bluetooth (Windows laptop) | Easy-Switch keys detected |
+| Bolt receivers | | Expected to work, not tested yet |
 
 Tested on Windows 11 with .NET 10. Reports for other devices are very welcome.
 
@@ -117,7 +118,9 @@ dotnet test
 - [ ] Confirm end-to-end on real hardware across three computers
 - [ ] Windows tray app with autostart
 - [ ] Both directions: switching the mouse moves the keyboard too
-- [ ] Bluetooth and Bolt receiver testing
+- [x] Bluetooth: Easy-Switch keys detected on a laptop (dry run)
+- [x] Bluetooth: open the devices again when the keyboard comes back
+- [ ] Bolt receiver testing
 - [ ] Linux and macOS
 
 ## Contributing
