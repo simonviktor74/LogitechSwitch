@@ -62,7 +62,7 @@ If the Easy-Switch keys behave oddly while both are running, please open an issu
 Get the latest zip from [Releases](https://github.com/simonviktor74/LogitechSwitch/releases). It has:
 
 - `LogiSwitch.exe`, the tray app. This is the one you want.
-- `logiswitch.exe`, the command line tool (for `list`, `restore` and troubleshooting).
+- `logiswitch-cli.exe`, the command line tool (for `list`, `restore` and troubleshooting).
 
 Both are single files for 64-bit Windows 10/11 and need nothing else installed. Unzip them anywhere,
 for example `%LOCALAPPDATA%\Programs\LogiSwitch`, start `LogiSwitch.exe`, and tick **Start with
@@ -118,7 +118,7 @@ dotnet run --project LogiSwitch.Cli -- divert-test         # divert, then restor
 dotnet run --project LogiSwitch.Cli -- restore             # give the Easy-Switch keys back to the keyboard
 ```
 
-With the release zip, use `logiswitch list`, `logiswitch restore` and so on instead of `dotnet run ...`.
+With the release zip, use `logiswitch-cli list`, `logiswitch-cli restore` and so on instead of `dotnet run ...`.
 
 Set the environment variable `LOGISWITCH_DEBUG=1` to print every HID++ report sent and received.
 
@@ -129,7 +129,7 @@ from the Start button.
 
 - While the tray app or `follow` runs, the Easy-Switch keys are diverted. If the app is killed
   (Task Manager, crash) instead of exited, the keys **stay diverted** and do nothing. Start the app
-  again, run `logiswitch restore`, or switch the keyboard off and on to get them back.
+  again, run `logiswitch-cli restore`, or switch the keyboard off and on to get them back.
 - Diversion is not persistent: a power cycle of the keyboard always restores the normal behaviour.
 - `switch` really moves the device away from this computer. Make sure you can reach it on the other one.
 
@@ -166,7 +166,7 @@ LogiSwitch.Core/                 class library
   Devices/                       HidppDevice, DeviceSession (discovery), ReprogControl, DeviceKind
   Switching/                     EasySwitchFollower ("mouse follows keyboard"), FollowSupervisor (reconnects)
 
-LogiSwitch.Cli/                  console app (logiswitch.exe)
+LogiSwitch.Cli/                  console app (logiswitch-cli.exe)
   Commands/                      ICommand and one class per command
   Common/                        console helpers
   Properties/launchSettings.json Visual Studio launch profiles

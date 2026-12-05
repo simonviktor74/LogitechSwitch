@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <AssemblyName>logiswitch</AssemblyName>
+    <AssemblyName>logiswitch-cli</AssemblyName>
     <RootNamespace>LogiSwitch.Cli</RootNamespace>
     <Description>Command line tool: make the mouse follow the keyboard's Easy-Switch.</Description>
   </PropertyGroup>
