@@ -22,6 +22,8 @@ public sealed class FollowSupervisor : IAsyncDisposable
     // so this check is what notices it. Until the keys are diverted again a press switches only the
     // keyboard, so look often.
     static readonly TimeSpan CheckInterval = TimeSpan.FromSeconds(2);
+    // Safety net: while waiting, start over from scratch this often, in case the kept state went stale.
+    static readonly TimeSpan FullReopenWhileWaiting = TimeSpan.FromSeconds(20);
 
     readonly bool _dryRun;
     readonly SemaphoreSlim _gate = new(1, 1);
@@ -32,6 +34,7 @@ public sealed class FollowSupervisor : IAsyncDisposable
     Timer? _timer;
     bool _stopped = true;
     string? _lastWaitMessage;
+    DateTime _lastFullOpen = DateTime.MinValue;
 
     /// <summary>Progress messages, for display or logging.</summary>
     public event Action<string>? Log;
@@ -78,7 +81,9 @@ public sealed class FollowSupervisor : IAsyncDisposable
 
     public async ValueTask DisposeAsync() => await StopAsync();
 
-    void OnTimer() => _ = RefreshAsync(force: false, probeEmpty: true);
+    void OnTimer() => _ = RefreshAsync(
+        force: !IsActive && DateTime.UtcNow - _lastFullOpen > FullReopenWhileWaiting,
+        probeEmpty: true);
 
     void OnDevicesChanged(object? sender, DeviceListChangedEventArgs e) => ScheduleRefresh(1000);
 
@@ -112,6 +117,8 @@ public sealed class FollowSupervisor : IAsyncDisposable
         try
         {
             if (_stopped) return;
+            // The keyboard's own dead endpoint is still in use by the follower; it is replaced below.
+            if (_session != null && (_follower == null || IsActive)) _session.DropDeadEndpoints();
             var newPaths = _session == null ? [] : NewPaths(_session);
 
             if (!force && IsActive)
@@ -133,6 +140,7 @@ public sealed class FollowSupervisor : IAsyncDisposable
             else
             {
                 await CloseAsync();
+                _lastFullOpen = DateTime.UtcNow;
                 var log = new StringWriter();
                 session = await DeviceSession.OpenAsync(log);
                 foreach (var line in log.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries))

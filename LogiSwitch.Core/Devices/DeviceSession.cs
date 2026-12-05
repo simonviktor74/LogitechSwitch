@@ -40,6 +40,24 @@ public sealed class DeviceSession : IDisposable
         return known;
     }
 
+    /// <summary>
+    /// Close endpoints that stopped working and forget their devices, so their paths count as new and are
+    /// opened again when they show up. Otherwise a keyboard whose connection broke while it stayed (or
+    /// came back) would never be looked at again. Returns how many were dropped.
+    /// </summary>
+    public int DropDeadEndpoints()
+    {
+        List<HidppEndpoint> dead;
+        lock (_endpoints)
+        {
+            dead = _endpoints.Where(e => !e.IsAlive).ToList();
+            _endpoints.RemoveAll(e => !e.IsAlive);
+        }
+        lock (_devices) _devices.RemoveAll(d => dead.Contains(d.Endpoint));
+        foreach (var e in dead) e.Dispose();
+        return dead.Count;
+    }
+
     public HidppDevice? Keyboard => Devices.FirstOrDefault(d => d.IsKeyboard && d.Endpoint.IsAlive);
 
     public HidppDevice? Mouse => Devices.FirstOrDefault(d => d.IsMouse && d.Endpoint.IsAlive && d.Find(Feature.ChangeHost) != null);

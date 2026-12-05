@@ -134,17 +134,21 @@ public sealed class HidppEndpoint : IDisposable
         return p;
     }
 
-    // Device path -> ShortLen, LongLen, or 0 for "not HID++". Probing a collection that Windows owns
-    // (keyboard, mouse) can throw, so each path is probed once, not on every periodic check.
+    // Device path -> ShortLen, LongLen, or 0 for "not HID++", so each path is looked at once, not on
+    // every periodic check. A failed look is NOT remembered: while a Bluetooth keyboard reconnects its
+    // collections can fail for a moment, and remembering that hid the keyboard until the app restarted.
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> Classified =
         new(StringComparer.OrdinalIgnoreCase);
 
-    static int Classify(HidDevice d) => Classified.GetOrAdd(d.DevicePath, _ =>
+    static int Classify(HidDevice d)
     {
+        if (Classified.TryGetValue(d.DevicePath, out var known)) return known;
         int outLen;
         try { outLen = d.GetMaxOutputReportLength(); } catch { return 0; }
-        return (outLen == ShortLen || outLen == LongLen) && IsVendorHidpp(d) ? outLen : 0;
-    });
+        var kind = (outLen == ShortLen || outLen == LongLen) && IsVendorHidpp(d) ? outLen : 0;
+        Classified[d.DevicePath] = kind;
+        return kind;
+    }
 
     static bool IsVendorHidpp(HidDevice d)
     {
