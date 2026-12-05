@@ -47,6 +47,11 @@ public sealed class EasySwitchFollower : IAsyncDisposable
         // Right after a Bluetooth keyboard comes back it often rejects the first writes for a moment.
         // Giving up here would leave the keys undiverted until the next check, seconds later, and a press
         // in that gap switches only the keyboard. So keep trying for a couple of seconds.
+        //
+        // Listen before diverting: once a key is diverted, a press only reaches this app. If the
+        // listener were attached after the retries, a press in between would be swallowed and nothing
+        // would switch at all. (If starting fails, the caller's StopAsync detaches it and gives the keys back.)
+        _keyboard.Endpoint.Notification += OnNotification;
         const int attempts = 6;
         for (int attempt = 1; ; attempt++)
         {
@@ -59,12 +64,12 @@ public sealed class EasySwitchFollower : IAsyncDisposable
                 ThisChannel = current;
                 break;
             }
-            catch (HidppException) when (!last && _keyboard.Endpoint.IsAlive)
+            catch (HidppException ex) when (!last && _keyboard.Endpoint.IsAlive)
             {
+                if (attempt == 1) Log?.Invoke($"keyboard not ready yet ({ex.Message}), retrying");
                 await Task.Delay(400);
             }
         }
-        _keyboard.Endpoint.Notification += OnNotification;
     }
 
     /// <summary>Stop listening and give the Easy-Switch keys back to the keyboard.</summary>
