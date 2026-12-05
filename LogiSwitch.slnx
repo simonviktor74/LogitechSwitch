@@ -10,4 +10,5 @@
   <Project Path="LogiSwitch.Cli/LogiSwitch.Cli.csproj" />
   <Project Path="LogiSwitch.Core/LogiSwitch.Core.csproj" />
   <Project Path="LogiSwitch.Core.Tests/LogiSwitch.Core.Tests.csproj" />
+  <Project Path="LogiSwitch.Tray/LogiSwitch.Tray.csproj" />
 </Solution>

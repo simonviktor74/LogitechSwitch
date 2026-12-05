@@ -23,6 +23,12 @@ public sealed class EasySwitchFollower : IAsyncDisposable
     /// <summary>Progress messages, for display or logging.</summary>
     public event Action<string>? Log;
 
+    /// <summary>Raised after the mouse and keyboard were sent to another channel.</summary>
+    public event Action<int>? ChannelSwitched;
+
+    /// <summary>The mouse being switched along, if one was found.</summary>
+    public HidppDevice? Mouse => _mouse;
+
     /// <summary>The channel (1-3) of this PC, known after <see cref="StartAsync"/>.</summary>
     public int ThisChannel { get; private set; }
 
@@ -53,14 +59,13 @@ public sealed class EasySwitchFollower : IAsyncDisposable
 
     public async ValueTask DisposeAsync() => await StopAsync();
 
-    async Task DivertAsync(bool on)
-    {
-        foreach (var cid in ControlId.HostSwitchKeys)
+    /// <summary>Divert or restore all three Easy-Switch keys, in parallel (one round trip instead of three).</summary>
+    Task DivertAsync(bool on) =>
+        Task.WhenAll(ControlId.HostSwitchKeys.Select(async cid =>
         {
             try { await _keyboard.SetDivertAsync(cid, on); }
             catch (HidppException ex) { Log?.Invoke($"divert 0x{cid:X4} {(on ? "on" : "off")}: {ex.Message}"); }
-        }
-    }
+        }));
 
     async void OnNotification(HidppEndpoint endpoint, byte[] report)
     {
@@ -92,11 +97,13 @@ public sealed class EasySwitchFollower : IAsyncDisposable
         if (ch == ThisChannel || _dryRun || !await _busy.WaitAsync(0)) return;
         try
         {
-            await DivertAsync(false); // so the keys work normally on the other computer, even without this app
-            await SwitchMouseAsync(ch);
-            await Task.Delay(50);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            // Send the mouse off and give the keys back (so they work normally on the other computer,
+            // even without this app) at the same time; the keyboard leaves last.
+            await Task.WhenAll(SwitchMouseAsync(ch), DivertAsync(false));
             await _keyboard.SetHostAsync(ch);
-            Log?.Invoke($"keyboard -> channel {ch}");
+            Log?.Invoke($"keyboard -> channel {ch} ({clock.ElapsedMilliseconds} ms on this side)");
+            ChannelSwitched?.Invoke(ch);
         }
         catch (Exception ex) { Log?.Invoke($"switch failed: {ex.Message}"); }
         finally { _busy.Release(); }

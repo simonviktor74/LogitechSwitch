@@ -18,18 +18,33 @@ public sealed class FollowSupervisor : IAsyncDisposable
     DeviceSession? _session;
     EasySwitchFollower? _follower;
     CancellationTokenSource? _debounce;
-    bool _stopped;
+    bool _stopped = true;
 
     /// <summary>Progress messages, for display or logging.</summary>
     public event Action<string>? Log;
 
     public FollowSupervisor(bool dryRun = false) => _dryRun = dryRun;
 
+    /// <summary>Raised whenever <see cref="Status"/> may have changed.</summary>
+    public event Action? StatusChanged;
+
     /// <summary>True while a keyboard is connected to this computer and its keys are diverted.</summary>
     public bool IsActive => _follower != null;
 
+    /// <summary>True between <see cref="StartAsync"/> and <see cref="StopAsync"/>.</summary>
+    public bool IsRunning => !_stopped;
+
+    /// <summary>A snapshot of what the supervisor is doing, for display.</summary>
+    public FollowStatus Status => new(
+        IsRunning,
+        IsActive,
+        _follower?.ThisChannel,
+        _session?.Keyboard?.Name,
+        _follower?.Mouse?.Name ?? _session?.Mouse?.Name);
+
     public async Task StartAsync()
     {
+        _stopped = false;
         DeviceList.Local.Changed += OnDevicesChanged;
         await RefreshAsync(force: true);
     }
@@ -41,6 +56,7 @@ public sealed class FollowSupervisor : IAsyncDisposable
         await _gate.WaitAsync();
         try { await CloseAsync(); }
         finally { _gate.Release(); }
+        StatusChanged?.Invoke();
     }
 
     public async ValueTask DisposeAsync() => await StopAsync();
@@ -77,6 +93,7 @@ public sealed class FollowSupervisor : IAsyncDisposable
             var mouse = session.Mouse;
             var follower = new EasySwitchFollower(keyboard, mouse, _dryRun, session.FindMouseAgainAsync);
             follower.Log += m => Log?.Invoke(m);
+            follower.ChannelSwitched += _ => StatusChanged?.Invoke();
             await follower.StartAsync();
 
             _session = session;
@@ -88,6 +105,7 @@ public sealed class FollowSupervisor : IAsyncDisposable
             Log?.Invoke($"could not open devices: {ex.Message}");
         }
         finally { _gate.Release(); }
+        StatusChanged?.Invoke();
     }
 
     /// <summary>Everything we hold is still open, and nothing new has shown up that we're missing.</summary>
