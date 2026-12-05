@@ -36,8 +36,8 @@ public sealed class HidppEndpoint : IDisposable
     /// <summary>Raised once when the endpoint stops working because the device went away.</summary>
     public event Action<HidppEndpoint>? Closed;
 
-    readonly HidStream? _short;
-    readonly HidStream _long;
+    readonly IHidReportStream? _short;
+    readonly IHidReportStream _long;
     readonly List<Waiter> _waiters = new();
     int _softwareIdCounter;
     readonly CancellationTokenSource _cts = new();
@@ -52,7 +52,7 @@ public sealed class HidppEndpoint : IDisposable
     /// <summary>Windows device path of the long-report collection; identifies this endpoint.</summary>
     public string DevicePath { get; }
 
-    HidppEndpoint(string name, int pid, string path, HidStream? shortStream, HidStream longStream)
+    HidppEndpoint(string name, int pid, string path, IHidReportStream? shortStream, IHidReportStream longStream)
     {
         Name = name; ProductId = pid; DevicePath = path; _short = shortStream; _long = longStream;
         StartReader(_long);
@@ -109,16 +109,33 @@ public sealed class HidppEndpoint : IDisposable
         string name;
         try { name = longDev.GetProductName(); } catch { name = ""; }
         if (string.IsNullOrWhiteSpace(name)) name = "Logitech device";
+        var ls = OpenStream(longDev, out var error);
+        if (ls == null)
+        {
+            log.WriteLine($"  ! could not open {name} ({longDev.ProductID:X4}): {error}");
+            return null;
+        }
+        var ss = shortDev == null ? null : OpenStream(shortDev, out _); // optional
+        return new HidppEndpoint($"{name} [{longDev.ProductID:X4}]".Trim(), longDev.ProductID, longDev.DevicePath, ss, ls);
+    }
+
+    /// <summary>
+    /// Open one collection. On Windows with plain Win32 calls, so a device that goes away doesn't throw
+    /// (see <see cref="WindowsHidStream"/>); elsewhere through HidSharp.
+    /// </summary>
+    static IHidReportStream? OpenStream(HidDevice d, out string error)
+    {
+        error = "";
         try
         {
-            var ls = longDev.Open();
-            HidStream? ss = null;
-            if (shortDev != null) { try { ss = shortDev.Open(); } catch { /* optional */ } }
-            return new HidppEndpoint($"{name} [{longDev.ProductID:X4}]".Trim(), longDev.ProductID, longDev.DevicePath, ss, ls);
+            if (!OperatingSystem.IsWindows()) return new HidSharpReportStream(d.Open());
+            var s = WindowsHidStream.TryOpen(d.DevicePath, d.GetMaxInputReportLength(), d.GetMaxOutputReportLength(), out var code);
+            if (s == null) error = $"Windows error {code}";
+            return s;
         }
         catch (Exception ex)
         {
-            log.WriteLine($"  ! could not open {name} ({longDev.ProductID:X4}): {ex.Message}");
+            error = ex.Message;
             return null;
         }
     }
@@ -162,19 +179,16 @@ public sealed class HidppEndpoint : IDisposable
         catch { return true; } // if we can't parse, trust the report length
     }
 
-    void StartReader(HidStream s)
+    void StartReader(IHidReportStream s)
     {
-        s.ReadTimeout = Timeout.Infinite;
         var t = new Thread(() =>
         {
-            var buf = new byte[s.Device.GetMaxInputReportLength()];
+            var buf = new byte[s.InputReportLength];
             while (!_cts.IsCancellationRequested)
             {
-                int n;
-                try { n = s.Read(buf, 0, buf.Length); }
-                catch (TimeoutException) { continue; }
-                catch
+                if (!s.TryRead(buf, out var n))
                 {
+                    // The device went away (or we closed the stream ourselves).
                     if (!_cts.IsCancellationRequested) MarkClosed();
                     break;
                 }
@@ -203,12 +217,13 @@ public sealed class HidppEndpoint : IDisposable
         else Notification?.Invoke(this, data);
     }
 
-    public void Write(byte[] report)
+    /// <summary>Send a raw report. Returns false if the device is gone or did not take it.</summary>
+    public bool TryWrite(byte[] report)
     {
         var s = report[0] == ShortId ? _short : _long;
         if (s == null) throw new InvalidOperationException("This endpoint has no short-report collection.");
         if (Debug) Console.WriteLine($"    -> {Name} {Convert.ToHexString(report)}");
-        lock (s) s.Write(report);
+        return s.TryWrite(report);
     }
 
     /// <summary>
@@ -241,8 +256,7 @@ public sealed class HidppEndpoint : IDisposable
         if (!IsAlive) return (null, new HidppException($"{Name} is gone", -2));
         if (!expectReply)
         {
-            try { Write(r); } catch (Exception ex) when (ex is IOException or ObjectDisposedException) { return (null, new HidppException($"{Name}: write failed: {ex.Message}", -2)); }
-            return (Array.Empty<byte>(), null);
+            return TryWrite(r) ? (Array.Empty<byte>(), null) : (null, new HidppException($"{Name}: write failed", -2));
         }
 
         var w = new Waiter(d =>
@@ -252,11 +266,10 @@ public sealed class HidppEndpoint : IDisposable
                 (d[0] == ShortId && d[2] == 0x8F && d[3] == featIndex && d[4] == fnSw)),  // HID++ 1.0 error (e.g. device offline)
             new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously));
         lock (_waiters) _waiters.Add(w);
-        try { Write(r); }
-        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        if (!TryWrite(r))
         {
             lock (_waiters) _waiters.Remove(w);
-            return (null, new HidppException($"{Name}: write failed: {ex.Message}", -2));
+            return (null, new HidppException($"{Name}: write failed", -2));
         }
 
         var where = $"dev {devIndex:X2} feat {featIndex:X2} fn {function}";
@@ -282,7 +295,7 @@ public sealed class HidppEndpoint : IDisposable
     public void Dispose()
     {
         _cts.Cancel();
-        try { _short?.Dispose(); } catch { }
-        try { _long.Dispose(); } catch { }
+        _short?.Dispose();
+        _long.Dispose();
     }
 }
