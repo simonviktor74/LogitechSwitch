@@ -51,8 +51,8 @@ for example PC = 1, laptop A = 2, laptop B = 3.
 Requirements: Windows 10/11 and the [.NET 10 SDK](https://dotnet.microsoft.com/download).
 
 ```powershell
-git clone https://github.com/simonviktor74/LogiSwitch.git
-cd LogiSwitch
+git clone https://github.com/simonviktor74/LogitechSwitch.git
+cd LogitechSwitch
 dotnet build
 dotnet run --project LogiSwitch.Cli -- list
 ```
