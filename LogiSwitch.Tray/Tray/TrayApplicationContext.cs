@@ -71,7 +71,13 @@ public sealed class TrayApplicationContext : ApplicationContext
         // After sleep the devices may have reconnected without a change event: start over.
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
 
-        _activity.Add("LogiSwitch started");
+        // The version includes the git commit (e.g. 0.1.0+93956ff...), so a log shows which build ran.
+        var version = typeof(FollowSupervisor).Assembly
+            .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? "?";
+        var plus = version.IndexOf('+');
+        if (plus >= 0 && version.Length > plus + 8) version = version[..(plus + 8)];
+        _activity.Add($"LogiSwitch {version} started");
         UpdateStatus();
         _ = _supervisor.StartAsync();
     }

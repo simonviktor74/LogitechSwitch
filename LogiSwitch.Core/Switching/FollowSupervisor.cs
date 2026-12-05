@@ -86,7 +86,9 @@ public sealed class FollowSupervisor : IAsyncDisposable
     {
         // Only the keyboard going away matters: its keys may still be diverted, so presses would go
         // unheard until we reopen. A mouse going away is handled on the next key press.
-        if (endpoint == _keyboardEndpoint) ScheduleRefresh(300);
+        if (endpoint != _keyboardEndpoint) return;
+        Log?.Invoke("keyboard connection closed");
+        ScheduleRefresh(300);
     }
 
     void ScheduleRefresh(int delayMs)
@@ -138,6 +140,8 @@ public sealed class FollowSupervisor : IAsyncDisposable
             }
 
             var keyboard = session.Keyboard;
+            if (keyboard != null && _lastWaitMessage != null)
+                Log?.Invoke($"keyboard is here again ({(keyboard.Endpoint.IsReceiver ? "receiver" : "Bluetooth")}), taking over the Easy-Switch keys");
             if (keyboard == null)
             {
                 // Keep the session open while waiting, so the next check is a cheap rescan.
