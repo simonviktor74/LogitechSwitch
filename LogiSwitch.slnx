@@ -1,0 +1,17 @@
+<Solution>
+  <Folder Name="/Solution Items/">
+    <File Path=".editorconfig" />
+    <File Path=".gitignore" />
+    <File Path="Directory.Build.props" />
+    <File Path="Directory.Packages.props" />
+    <File Path="LICENSE" />
+    <File Path="README.md" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/LogiSwitch.Cli/LogiSwitch.Cli.csproj" />
+    <Project Path="src/LogiSwitch.Core/LogiSwitch.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/LogiSwitch.Core.Tests/LogiSwitch.Core.Tests.csproj" />
+  </Folder>
+</Solution>

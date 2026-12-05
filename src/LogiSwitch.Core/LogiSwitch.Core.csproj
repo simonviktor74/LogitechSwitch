@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>HID++ 2.0 access to Logitech devices: discovery, CHANGE_HOST and Easy-Switch key diversion.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="HidSharp" />
+  </ItemGroup>
+
+</Project>

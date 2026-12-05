@@ -1,6 +1,6 @@
 using HidSharp;
 
-namespace LogiSwitch.Proto;
+namespace LogiSwitch.Core.Hidpp;
 
 /// <summary>
 /// One Logitech HID++ "pipe" on Windows: either a receiver (Unifying/Bolt, devices at index 1..6)
@@ -85,7 +85,8 @@ public sealed class HidppEndpoint : IDisposable
         return result;
     }
 
-    static string InterfaceKey(string path)
+    /// <summary>Key that is equal for all HID collections of one physical interface.</summary>
+    public static string InterfaceKey(string path)
     {
         // e.g. hid#vid_046d&pid_c52b&mi_02&col01#8&2aefa426&0&0000#{guid}
         // Collections of one interface differ only in "&colNN" and the last "&NNNN" of the instance id.
@@ -198,9 +199,4 @@ public sealed class HidppEndpoint : IDisposable
         try { _short?.Dispose(); } catch { }
         try { _long.Dispose(); } catch { }
     }
-}
-
-public sealed class HidppException(string message, int code) : Exception(message)
-{
-    public int Code { get; } = code;
 }

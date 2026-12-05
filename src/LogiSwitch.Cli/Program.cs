@@ -1,7 +1,6 @@
-﻿using LogiSwitch.Proto;
+﻿using LogiSwitch.Core.Hidpp;
 
-const ushort HostSwitch1 = 0x00D1, HostSwitch2 = 0x00D2, HostSwitch3 = 0x00D3;
-ushort[] hostKeys = [HostSwitch1, HostSwitch2, HostSwitch3];
+ushort[] hostKeys = ControlId.HostSwitchKeys;
 
 var cmd = args.Length > 0 ? args[0].ToLowerInvariant() : "help";
 switch (cmd)
@@ -19,7 +18,7 @@ return;
 void Help()
 {
     Console.WriteLine("""
-        LogiSwitch prototype - make the mouse follow the keyboard's Easy-Switch.
+        LogiSwitch - make the mouse follow the keyboard's Easy-Switch.
 
           list                     List Logitech HID++ devices, their features and host channels
           switch <mouse|keyboard|name> <1-3>
