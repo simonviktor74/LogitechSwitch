@@ -200,8 +200,21 @@ public sealed class EasySwitchFollower : IAsyncDisposable
     {
         try
         {
-            await Task.Delay(400);
-            if (!await mouse.PingAsync(attempts: 1, timeoutMs: 300)) return; // gone: it switched
+            if (mouse.Endpoint.IsReceiver)
+            {
+                await Task.Delay(400);
+                if (!await mouse.PingAsync(attempts: 1, timeoutMs: 300)) return; // gone: it switched
+            }
+            else
+            {
+                // Bluetooth: a mouse that left closes its connection here. Don't ping it: a write into a
+                // link that is going away stalls for 3 s and makes HidSharp throw.
+                for (var waited = 0; waited < 1500; waited += 100)
+                {
+                    await Task.Delay(100);
+                    if (!mouse.Endpoint.IsAlive) return; // gone: it switched
+                }
+            }
             Log?.Invoke($"{mouse.Name} is still here, sending it to channel {ch} again");
             await mouse.SetHostAsync(ch);
         }
