@@ -127,18 +127,26 @@ public sealed class EasySwitchFollower : IAsyncDisposable
         try
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            var mouse = await GetMouseAsync();
-
             // 1. Give the keys back, so they work normally on the other computer even without this app.
-            await DivertAsync(false);
+            //    If the mouse has to be looked for first, do that meanwhile.
+            var findMouse = GetMouseAsync();
+            var unconfirmed = await KeyRestorer.RestoreAsync(ControlId.HostSwitchKeys, _keyboard.TryRestoreOnceAsync);
+            var keysMs = clock.ElapsedMilliseconds;
+            foreach (var (cid, error) in unconfirmed)
+                Log?.Invoke($"divert 0x{cid:X4} off: {error.Message}");
+            var mouse = await findMouse;
+            var readyMs = clock.ElapsedMilliseconds;
 
             // 2. Send both devices off at the same time, each write on its own thread. Once one device
             //    starts leaving, the Bluetooth radio is busy and later writes can stall for seconds, so
             //    neither may wait for the other. Nothing waits for the mouse to answer either.
-            var mouseSent = mouse == null ? Task.FromResult<HidppException?>(null) : Task.Run(() => mouse.TrySetHostAsync(ch));
-            var keyboardSent = Task.Run(() => _keyboard.TrySetHostAsync(ch));
-            var keyboardError = await keyboardSent;
-            var mouseError = await mouseSent;
+            var mouseSent = mouse == null
+                ? Task.FromResult<(HidppException? Error, long Ms)>((null, 0))
+                : Task.Run(() => SendTimedAsync(mouse, ch));
+            var keyboardSent = Task.Run(() => SendTimedAsync(_keyboard, ch));
+            var (keyboardError, keyboardMs) = await keyboardSent;
+            var (mouseError, mouseMs) = await mouseSent;
+            var totalMs = clock.ElapsedMilliseconds;
 
             if (keyboardError != null) await Task.Delay(500); // a keyboard that is leaving may take a moment to drop
             if (mouseError != null && mouse!.Endpoint.IsAlive) Log?.Invoke($"mouse switch failed: {mouseError.Message}");
@@ -151,13 +159,26 @@ public sealed class EasySwitchFollower : IAsyncDisposable
             }
             // A keyboard that is already gone (write failed because it disconnected) has switched: that's success.
 
-            Log?.Invoke($"{(mouse != null ? "mouse and keyboard" : "keyboard")} -> channel {ch} ({clock.ElapsedMilliseconds} ms on this side)");
+            Log?.Invoke($"{(mouse != null ? "mouse and keyboard" : "keyboard")} -> channel {ch} ({totalMs} ms on this side: "
+                + $"keys back {keysMs}, ready to send {readyMs}, "
+                + $"keyboard write {Describe(keyboardError, keyboardMs)}, mouse write {(mouse == null ? "none" : Describe(mouseError, mouseMs))})");
             ChannelSwitched?.Invoke(ch);
             if (mouse != null) _ = MakeSureMouseLeftAsync(mouse, ch);
         }
         catch (Exception ex) { Log?.Invoke($"switch failed: {ex.Message}"); }
         finally { _busy.Release(); }
     }
+
+    /// <summary>Send a device to a channel, and measure how long Windows took to finish the write.</summary>
+    static async Task<(HidppException? Error, long Ms)> SendTimedAsync(HidppDevice device, int ch)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var error = await device.TrySetHostAsync(ch);
+        return (error, clock.ElapsedMilliseconds);
+    }
+
+    /// <summary>"12", or "2010 (left without confirming)" when the device was gone before Windows saw the write finish.</summary>
+    static string Describe(HidppException? error, long ms) => error == null ? $"{ms}" : $"{ms} (left without confirming)";
 
     /// <summary>The known mouse, or one found by a quick search (capped, so the switch is not delayed).</summary>
     async Task<HidppDevice?> GetMouseAsync()

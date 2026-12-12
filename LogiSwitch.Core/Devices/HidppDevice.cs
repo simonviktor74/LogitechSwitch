@@ -172,6 +172,16 @@ public sealed class HidppDevice
         return error;
     }
 
+    /// <summary>Restore a control with a single request and a short wait, for when the caller is in a hurry.</summary>
+    public async Task<HidppException?> TryRestoreOnceAsync(ushort cid, int timeoutMs)
+    {
+        var f = Find(Feature.ReprogControlsV4);
+        if (f == null) return new HidppException("device has no REPROG_CONTROLS_V4", 0);
+        var (_, error) = await Endpoint.TryRequestAsync(Index, f.Value, 3,
+            [(byte)(cid >> 8), (byte)cid, 0x02, 0, 0], timeoutMs: timeoutMs);
+        return error;
+    }
+
     public async Task<bool> IsDivertedAsync(ushort cid)
     {
         var f = Find(Feature.ReprogControlsV4) ?? throw new HidppException("device has no REPROG_CONTROLS_V4", 0);
