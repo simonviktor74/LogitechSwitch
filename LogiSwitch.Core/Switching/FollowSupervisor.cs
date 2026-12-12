@@ -95,7 +95,7 @@ public sealed class FollowSupervisor : IAsyncDisposable
         // Only the keyboard going away matters: its keys may still be diverted, so presses would go
         // unheard until we reopen. A mouse going away is handled on the next key press.
         if (endpoint != _keyboardEndpoint) return;
-        Log?.Invoke("keyboard connection closed");
+        Log?.Invoke($"keyboard connection closed ({endpoint.CloseReason})");
         ScheduleRefresh(300);
     }
 
