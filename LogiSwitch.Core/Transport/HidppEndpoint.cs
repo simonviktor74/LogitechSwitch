@@ -36,8 +36,12 @@ public sealed class HidppEndpoint : IDisposable
     /// <summary>Raised once when the endpoint stops working because the device went away.</summary>
     public event Action<HidppEndpoint>? Closed;
 
+    /// <summary>Why reading stopped, once <see cref="IsAlive"/> is false (e.g. "Windows error 1167").</summary>
+    public string? CloseReason { get; private set; }
+
     readonly HidStream? _short;
     readonly HidStream _long;
+    readonly List<IDisposable> _readers = new();
     readonly List<Waiter> _waiters = new();
     int _softwareIdCounter;
     readonly CancellationTokenSource _cts = new();
@@ -168,18 +172,49 @@ public sealed class HidppEndpoint : IDisposable
 
     void StartReader(HidStream s)
     {
+        // On Windows, read through a Win32 handle of our own: HidSharp's Read throws an IOException when a
+        // Bluetooth device leaves in the middle of a read, i.e. on every switch away from a Bluetooth
+        // computer. Writes keep going through HidSharp's stream.
+        if (OperatingSystem.IsWindows() && TryStartWin32Reader(s.Device)) return;
+
+        // Elsewhere (or if the extra handle can't be opened): HidSharp's stream, which throws when the device goes away.
         s.ReadTimeout = Timeout.Infinite;
+        Exception? failure = null;
+        StartReaderThread(s.Device.GetMaxInputReportLength(), (byte[] buf, out int n) =>
+        {
+            while (true)
+            {
+                try { n = s.Read(buf, 0, buf.Length); return true; }
+                catch (TimeoutException) { }
+                catch (Exception ex) { failure = ex; n = 0; return false; }
+            }
+        }, () => failure == null ? "closed" : $"{failure.GetType().Name}: {failure.Message} (0x{failure.HResult:X8})");
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    bool TryStartWin32Reader(HidDevice device)
+    {
+        var reader = WindowsHidReader.TryOpen(device.DevicePath, device.GetMaxInputReportLength(), out _);
+        if (reader == null) return false;
+        lock (_readers) _readers.Add(reader);
+        StartReaderThread(reader.InputReportLength, (byte[] buf, out int n) => reader.TryRead(buf, out n),
+            () => reader.LastError == 0 ? "closed" : $"Windows error {reader.LastError}");
+        return true;
+    }
+
+    delegate bool ReadReport(byte[] buffer, out int count);
+
+    void StartReaderThread(int inputLength, ReadReport read, Func<string> reason)
+    {
         var t = new Thread(() =>
         {
-            var buf = new byte[s.Device.GetMaxInputReportLength()];
+            var buf = new byte[inputLength];
             while (!_cts.IsCancellationRequested)
             {
-                int n;
-                try { n = s.Read(buf, 0, buf.Length); }
-                catch (TimeoutException) { continue; }
-                catch
+                if (!read(buf, out var n))
                 {
-                    if (!_cts.IsCancellationRequested) MarkClosed();
+                    // The device went away (or we closed the endpoint ourselves).
+                    if (!_cts.IsCancellationRequested) MarkClosed(reason());
                     break;
                 }
                 if (n <= 0) continue;
@@ -277,10 +312,12 @@ public sealed class HidppEndpoint : IDisposable
         return (d.Skip(4).ToArray(), null);
     }
 
-    void MarkClosed()
+    void MarkClosed(string reason)
     {
         if (!IsAlive) return;
+        CloseReason = reason;
         IsAlive = false;
+        if (Debug) Console.WriteLine($"    xx {Name} closed: {reason}");
         // Nothing will answer any more: let pending requests fail now instead of timing out.
         List<Waiter> pending;
         lock (_waiters) { pending = _waiters.ToList(); _waiters.Clear(); }
@@ -291,6 +328,7 @@ public sealed class HidppEndpoint : IDisposable
     public void Dispose()
     {
         _cts.Cancel();
+        lock (_readers) { foreach (var r in _readers) r.Dispose(); _readers.Clear(); }
         try { _short?.Dispose(); } catch { }
         try { _long.Dispose(); } catch { }
     }

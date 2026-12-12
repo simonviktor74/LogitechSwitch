@@ -146,12 +146,12 @@ from the Start button.
 
 ### Debugging: IOException in HidSharp.dll
 
-Running from Visual Studio on a Bluetooth computer, the Output window shows lines like
-`Exception thrown: 'System.IO.IOException' in HidSharp.dll` whenever a device leaves. They are
-expected and handled: HidSharp reports a device that disappears in the middle of a read this way.
-To hide these lines, right-click in the Output window and turn off **Exception Messages**. If the
-debugger ever stops on one, open **Debug > Windows > Exception Settings** and clear
-`System.IO.IOException` under **Common Language Runtime Exceptions**.
+Older builds showed `Exception thrown: 'System.IO.IOException' in HidSharp.dll` in Visual Studio's
+Output window on every switch away from a Bluetooth computer. HidSharp's `Read` throws that when the
+device disappears in the middle of a read. On Windows LogiSwitch now reads the HID++ collections with
+plain Win32 calls on a handle of its own (writes still go through HidSharp), so a leaving device just
+ends the read with Windows error 1167 (device not connected), which the log shows as
+`keyboard connection closed (Windows error 1167)`.
 
 ## Solution layout
 

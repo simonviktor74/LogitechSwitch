@@ -28,10 +28,36 @@ public sealed class TrayApplicationContext : ApplicationContext
     Icon? _currentIcon;
     bool _exiting;
 
+    [ThreadStatic] static bool _inFirstChance;
+
+    /// <summary>
+    /// Log every exception thrown inside HidSharp, even ones that are caught, with the calls of ours that
+    /// led to it: these show up as "Exception thrown ... in HidSharp.dll" in the debugger, and the log
+    /// tells which of our calls caused each one.
+    /// </summary>
+    void LogHidSharpException(Exception ex)
+    {
+        if (_inFirstChance || ex.Source != "HidSharp") return;
+        _inFirstChance = true;
+        try
+        {
+            var ours = new System.Diagnostics.StackTrace(1, false).GetFrames()
+                .Select(f => f.GetMethod())
+                .Where(m => m?.DeclaringType?.FullName?.StartsWith("LogiSwitch.") == true)
+                .Select(m => $"{m!.DeclaringType!.Name.Split('+')[0]}.{m.Name}")
+                .Where(n => !n.Contains("LogHidSharpException"))
+                .Distinct().Take(5);
+            _activity.Add($"[debug] {ex.GetType().Name} in HidSharp: {ex.Message} (0x{ex.HResult:X8}) <- {string.Join(" <- ", ours)}");
+        }
+        catch { /* diagnostics must never break anything */ }
+        finally { _inFirstChance = false; }
+    }
+
     public TrayApplicationContext()
     {
         _menu = new ContextMenuStrip();
         _ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+        AppDomain.CurrentDomain.FirstChanceException += (_, e) => LogHidSharpException(e.Exception);
 
         _menu.Items.AddRange(
         [
