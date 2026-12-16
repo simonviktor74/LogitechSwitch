@@ -312,6 +312,68 @@ public sealed class HidppEndpoint : IDisposable
         return (d.Skip(4).ToArray(), null);
     }
 
+    /// <summary>
+    /// Read (sub-id 0x81) or write (0x80) a HID++ 1.0 short register of the receiver itself (device 0xFF).
+    /// Returns the register's three bytes (for a write: whatever the receiver echoes), or the failure.
+    /// </summary>
+    async Task<(byte[]? Value, HidppException? Error)> TryReceiverRegisterAsync(byte subId, byte register,
+        byte[]? value = null, int timeoutMs = 1000)
+    {
+        const byte receiver = 0xFF;
+        if (!IsAlive) return (null, new HidppException($"{Name} is gone", -2));
+        if (_short == null) return (null, new HidppException($"{Name} has no short-report collection", -2));
+        var r = new byte[ShortLen];
+        r[0] = ShortId; r[1] = receiver; r[2] = subId; r[3] = register;
+        value?.CopyTo(r, 4);
+
+        var w = new Waiter(d =>
+            d[0] == ShortId && d[1] == receiver && (
+                (d[2] == subId && d[3] == register) ||                    // answer
+                (d[2] == 0x8F && d[3] == subId && d[4] == register)),     // HID++ 1.0 error
+            new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously));
+        lock (_waiters) _waiters.Add(w);
+        try { Write(r); }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            lock (_waiters) _waiters.Remove(w);
+            return (null, new HidppException($"{Name}: write failed: {ex.Message}", -2));
+        }
+
+        var where = $"receiver register {register:X2}";
+        if (await Task.WhenAny(w.Tcs.Task, Task.Delay(timeoutMs)) != w.Tcs.Task)
+        {
+            lock (_waiters) _waiters.Remove(w);
+            return (null, new HidppException($"timeout ({where})", -1));
+        }
+        if (w.Tcs.Task.IsCanceled) return (null, new HidppException($"{Name} is gone", -2));
+        var d = w.Tcs.Task.Result;
+        if (d[2] == 0x8F) return (null, new HidppException($"HID++ 1.0 error 0x{d[5]:X2} ({where})", d[5]));
+        return (d.Skip(4).Take(3).ToArray(), null);
+    }
+
+    /// <summary>
+    /// Make sure a receiver reports devices connecting and disconnecting (HID++ 1.0 register 0x00, the
+    /// "wireless notifications" flag). Without it a keyboard coming back to this computer sends no 0x41
+    /// notification, so its Easy-Switch keys are never diverted again and the mouse stops following.
+    ///
+    /// The flag is not on by default: after the receiver is plugged in or the computer starts, it stays
+    /// off until some software turns it on (Logitech's own software does; nothing does on a clean install).
+    /// Returns true if the flag was off and is now on; false if it was already on or this is no receiver.
+    /// Only talks to the receiver, never over the air, so it is cheap to call often.
+    /// </summary>
+    public async Task<(bool TurnedOn, HidppException? Error)> EnsureConnectionNotificationsAsync()
+    {
+        if (!IsReceiver) return (false, null);
+        const byte notifications = 0x00;
+        const byte wirelessFlag = 0x01; // in the middle byte: 0x000100
+        var (value, error) = await TryReceiverRegisterAsync(0x81, notifications);
+        if (error != null) return (false, error);
+        if ((value![1] & wirelessFlag) != 0) return (false, null);
+        var (_, writeError) = await TryReceiverRegisterAsync(0x80, notifications,
+            [value[0], (byte)(value[1] | wirelessFlag), value[2]]);
+        return writeError != null ? (false, writeError) : (true, null);
+    }
+
     void MarkClosed(string reason)
     {
         if (!IsAlive) return;

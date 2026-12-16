@@ -52,6 +52,7 @@ public sealed class EasySwitchFollower : IAsyncDisposable
         // listener were attached after the retries, a press in between would be swallowed and nothing
         // would switch at all. (If starting fails, the caller's StopAsync detaches it and gives the keys back.)
         _keyboard.Endpoint.Notification += OnNotification;
+        await EnsureConnectionNotificationsAsync();
         const int attempts = 6;
         for (int attempt = 1; ; attempt++)
         {
@@ -70,6 +71,23 @@ public sealed class EasySwitchFollower : IAsyncDisposable
                 await Task.Delay(400);
             }
         }
+    }
+
+    /// <summary>
+    /// With a receiver, the keyboard coming back is only noticed through the receiver's connection
+    /// notification, so make sure the receiver sends it. Cheap (no radio traffic); safe to call often.
+    /// </summary>
+    /// <param name="divertIfTurnedOn">If the reports were off, a keyboard that came back meanwhile went
+    /// unnoticed and its keys are not diverted: divert them now (fails quietly if it is away).</param>
+    public async Task EnsureConnectionNotificationsAsync(bool divertIfTurnedOn = false)
+    {
+        var (turnedOn, error) = await _keyboard.Endpoint.EnsureConnectionNotificationsAsync();
+        if (turnedOn)
+        {
+            Log?.Invoke("receiver was not reporting reconnects; turned that on");
+            if (divertIfTurnedOn) await DivertAsync(true, logErrors: false);
+        }
+        else if (error != null && _keyboard.Endpoint.IsAlive) Log?.Invoke($"could not turn on reconnect reports: {error.Message}");
     }
 
     /// <summary>Stop listening and give the Easy-Switch keys back to the keyboard.</summary>
