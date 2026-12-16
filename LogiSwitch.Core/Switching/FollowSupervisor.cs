@@ -128,6 +128,9 @@ public sealed class FollowSupervisor : IAsyncDisposable
             {
                 // All good. New devices (e.g. a Bluetooth mouse arriving) are added without touching the keyboard.
                 if (newPaths.Count > 0) { await _session!.AddPathsAsync(newPaths); changed = true; }
+                // A receiver can lose its settings (e.g. after sleep) without Windows reopening anything;
+                // then the keyboard coming back would go unnoticed. Checking asks the receiver only.
+                if (probeAwayMice && _keyboardEndpoint!.IsReceiver) await _follower!.EnsureConnectionNotificationsAsync(divertIfTurnedOn: true);
                 return;
             }
 
